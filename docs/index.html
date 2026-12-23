@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#111111">
+<title>Altar Telemetry - Link test</title>
+<style>
+/* Step 1 of the field app: prove a phone browser can talk to the logger over the USB cable.
+   No fonts or scripts are loaded from the network, so this page keeps working with no signal once it is cached. */
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:#111111;color:#CCCCCC;font:15px/1.5 ui-monospace,'Space Mono',Menlo,Consolas,monospace;min-height:100vh;
+  padding:env(safe-area-inset-top) 14px calc(env(safe-area-inset-bottom) + 20px)}
+h1{font:900 30px/1 Impact,'Big Shoulders Display','Arial Narrow',sans-serif;letter-spacing:1px;text-transform:uppercase;margin:16px 0 2px}
+.sub{letter-spacing:3px;color:#999;text-transform:uppercase;font-size:12px}
+.rule{height:3px;background:#B85C2A;margin:12px -14px 16px}
+.lab{letter-spacing:2px;color:#999;text-transform:uppercase;font-size:12px}
+.row{display:flex;flex-wrap:wrap;gap:8px}
+button{font:inherit;color:#CCCCCC;min-height:52px;padding:0 16px;background:transparent;border:1px solid #3A3A3A;border-radius:8px;
+  letter-spacing:1px;text-transform:uppercase;flex:1 1 130px}
+button:disabled{opacity:.4}
+button.primary{background:#B85C2A;border-color:#B85C2A;color:#111;font-weight:700;font-size:18px;flex-basis:100%}
+button.on{background:#CCCCCC;color:#111;border-color:#CCCCCC;font-weight:700}
+:focus-visible{outline:2px solid #CCCCCC;outline-offset:2px}
+.card{border:1px solid #3A3A3A;border-radius:10px;padding:14px;margin-top:14px;display:flex;flex-direction:column;gap:10px}
+.earth{background:#4A3728;border-radius:8px;padding:12px}
+#state{font-weight:700;font-size:17px}
+.tiles{display:flex;flex-wrap:wrap;gap:8px}
+.tile{flex:1 1 90px;border:1px solid #3A3A3A;border-radius:8px;padding:10px}
+.tile .v{font-size:20px;font-weight:700}
+.bar{height:26px;border:1px solid #3A3A3A;border-radius:6px;overflow:hidden;background:#1A1A1A}
+.bar>i{display:block;height:100%;width:0;background:#B85C2A;transition:width .25s linear}
+.barhead{display:flex;justify-content:space-between;align-items:baseline}
+.big{font-size:22px;font-weight:700}
+pre{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;line-height:1.45;max-height:46vh;overflow:auto;background:#0B0B0B;
+  border:1px solid #2A2A2A;border-radius:8px;padding:10px}
+.hint{color:#999;font-size:13px}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<h1>Altar Telemetry</h1>
+<div class="sub">Logger link test &middot; step 1</div>
+<div class="rule"></div>
+
+<div class="earth" id="envBox"></div>
+
+<div class="card">
+  <div class="lab">Logger</div>
+  <div id="state" role="status" aria-live="polite">Not connected</div>
+  <div class="row">
+    <button class="primary" id="btnConnect" type="button">Connect logger</button>
+    <button id="btnStatus" type="button" disabled>Status</button>
+    <button id="btnLive" type="button" disabled aria-pressed="false">Live</button>
+    <button id="btnStart" type="button" disabled>Start run</button>
+    <button id="btnStop" type="button" disabled>Stop run</button>
+  </div>
+  <div class="hint">Plug the logger into this phone with a USB-C cable first. If another app (a serial terminal) is connected to it, disconnect there, then tap Connect.</div>
+</div>
+
+<div class="card">
+  <div class="tiles">
+    <div class="tile"><div class="lab">Battery</div><div class="v" id="tBatt">-</div></div>
+    <div class="tile"><div class="lab">GPS sats</div><div class="v" id="tSats">-</div></div>
+    <div class="tile"><div class="lab">Run</div><div class="v" id="tRun">-</div></div>
+    <div class="tile"><div class="lab">Firmware</div><div class="v" id="tFw">-</div></div>
+  </div>
+</div>
+
+<div class="card">
+  <div class="lab">Live inputs (uncalibrated, % of the pot's electrical range)</div>
+  <div>
+    <div class="barhead"><span>FORK</span><span><span class="big" id="vFork">-</span> <span class="hint" id="cFork"></span></span></div>
+    <div class="bar" role="img" aria-label="Fork position"><i id="bFork"></i></div>
+  </div>
+  <div>
+    <div class="barhead"><span>SHOCK</span><span><span class="big" id="vShock">-</span> <span class="hint" id="cShock"></span></span></div>
+    <div class="bar" role="img" aria-label="Shock position"><i id="bShock"></i></div>
+  </div>
+  <div class="hint" id="liveHint">Tap Live. The logger reports twice a second in this test build.</div>
+</div>
+
+<div class="card">
+  <div class="barhead"><span class="lab">Raw console</span><span><button id="btnCopy" type="button" style="min-height:40px;flex:none">Copy log</button></span></div>
+  <pre id="log" aria-label="Console output"></pre>
+</div>
+
+<script>
+'use strict';
+// ---------- pure helpers (tested in tests/link.test.mjs) ----------
+const Parse = {
+  // "codes CH0 fork 31002 CH1 shock 10798 CH2 brF 266 CH3 brR 135 | CH4 ..."  (may be prefixed by the "> " prompt)
+  codes(line) {
+    const m = /codes CH0 fork (\d+) CH1 shock (\d+) CH2 brF (\d+) CH3 brR (\d+)/.exec(line);
+    return m ? { fork: +m[1], shock: +m[2], brakeF: +m[3], brakeR: +m[4] } : null;
+  },
+  battery(line) { const m = /^battery\s*:\s*(\d+) mV, (\d+) %/.exec(line); return m ? { mv: +m[1], pct: +m[2] } : null; },
+  sats(line) { const m = /^gps\s*:.*\bsats (\d+)/.exec(line); return m ? +m[1] : null; },
+  firmware(line) { const m = /firmware (\d+\.\d+\.\d+)/.exec(line); return m ? m[1] : null; },
+  run(line) {
+    let m = /^run\s*:\s*(recording run \d+|idle, last run \d+|[^,]+)/.exec(line);
+    if (m) return m[1];
+    m = /^recording run (\d+)/.exec(line); if (m) return 'recording run ' + m[1];
+    m = /^run (\d+) closed/.exec(line); if (m) return 'idle, last run ' + m[1];
+    return null;
+  },
+  pct(code) { return Math.max(0, Math.min(100, code / 65535 * 100)); },
+  // Splits a byte/character stream into lines. A bare prompt ("> ") stays in the tail until more text arrives.
+  splitter() {
+    let tail = '';
+    return function (chunk) {
+      tail += chunk;
+      const out = tail.split(/\r\n|\n|\r/);
+      tail = out.pop();
+      return out.map(function (l) { return l.replace(/^(> )+/, ''); });
+    };
+  }
+};
+
+// ---------- transports: Web Serial where the browser has it, WebUSB (CDC-ACM by hand) otherwise ----------
+const PICO_VID = 0x2E8A;
+
+function SerialLink() {
+  let port, reader, writer, alive = false;
+  return {
+    kind: 'Web Serial',
+    async open(onText, onClose) {
+      port = await navigator.serial.requestPort({ filters: [{ usbVendorId: PICO_VID }] });
+      await port.open({ baudRate: 115200 });
+      await port.setSignals({ dataTerminalReady: true, requestToSend: true });   // the logger prints only while DTR is set
+      writer = port.writable.getWriter();
+      alive = true;
+      (async function () {
+        const dec = new TextDecoder();
+        try {
+          while (alive) {
+            reader = port.readable.getReader();
+            try { for (;;) { const r = await reader.read(); if (r.done) break; onText(dec.decode(r.value, { stream: true })); } }
+            finally { reader.releaseLock(); }
+            if (!alive) break;
+          }
+        } catch (e) { onClose(e); return; }
+        onClose(null);
+      })();
+    },
+    async write(s) { await writer.write(new TextEncoder().encode(s)); },
+    async close() { alive = false; try { await reader.cancel(); } catch (e) {} try { writer.releaseLock(); } catch (e) {} try { await port.close(); } catch (e) {} }
+  };
+}
+
+function UsbLink() {
+  let dev, epIn, epOut, comm = null, data = null, alive = false;
+  return {
+    kind: 'WebUSB',
+    async open(onText, onClose) {
+      dev = await navigator.usb.requestDevice({ filters: [{ vendorId: PICO_VID }] });
+      await dev.open();
+      if (dev.configuration === null) await dev.selectConfiguration(1);
+      for (const itf of dev.configuration.interfaces) {
+        const alt = itf.alternates[0];
+        if (alt.interfaceClass === 0x0A && !data) {
+          data = itf;
+          for (const ep of alt.endpoints) { if (ep.type === 'bulk') { if (ep.direction === 'in') epIn = ep.endpointNumber; else epOut = ep.endpointNumber; } }
+        } else if (alt.interfaceClass === 0x02 && !comm) comm = itf;
+      }
+      if (!data || epIn === undefined || epOut === undefined) throw new Error('This USB device has no serial data interface.');
+      if (comm) { try { await dev.claimInterface(comm.interfaceNumber); } catch (e) { /* some hosts keep it; the data interface is what matters */ } }
+      await dev.claimInterface(data.interfaceNumber);
+      const ix = comm ? comm.interfaceNumber : data.interfaceNumber;
+      // SET_LINE_CODING 115200 8N1 (the logger ignores the baud rate), then SET_CONTROL_LINE_STATE with DTR + RTS
+      try { await dev.controlTransferOut({ requestType: 'class', recipient: 'interface', request: 0x20, value: 0, index: ix }, new Uint8Array([0x00, 0xC2, 0x01, 0x00, 0, 0, 8])); } catch (e) {}
+      await dev.controlTransferOut({ requestType: 'class', recipient: 'interface', request: 0x22, value: 0x03, index: ix });
+      alive = true;
+      (async function () {
+        const dec = new TextDecoder();
+        try {
+          while (alive) {
+            const r = await dev.transferIn(epIn, 4096);
+            if (r.status === 'stall') { await dev.clearHalt('in', epIn); continue; }
+            if (r.data && r.data.byteLength) onText(dec.decode(r.data, { stream: true }));
+          }
+        } catch (e) { if (alive) { onClose(e); return; } }
+        onClose(null);
+      })();
+    },
+    async write(s) { await dev.transferOut(epOut, new TextEncoder().encode(s)); },
+    async close() {
+      alive = false;
+      try { await dev.controlTransferOut({ requestType: 'class', recipient: 'interface', request: 0x22, value: 0, index: comm ? comm.interfaceNumber : data.interfaceNumber }); } catch (e) {}
+      try { await dev.close(); } catch (e) {}
+    }
+  };
+}
+
+// ---------- page ----------
+if (typeof document !== 'undefined') (function () {
+  const $ = function (id) { return document.getElementById(id); };
+  const logEl = $('log'), stateEl = $('state');
+  let link = null, live = false, lines = [], split = Parse.splitter(), liveTimer = null, lastCodes = 0;
+
+  const hasSerial = 'serial' in navigator, hasUsb = 'usb' in navigator;
+  $('envBox').textContent = (hasSerial || hasUsb)
+    ? 'This browser can reach USB devices (' + [hasSerial ? 'Web Serial' : null, hasUsb ? 'WebUSB' : null].filter(Boolean).join(' + ') + ').' + (window.isSecureContext ? '' : ' But this page is not on https, so the browser will refuse.')
+    : 'This browser cannot reach USB devices. Open this page in Chrome on Android, or Chrome or Edge on a computer. iPhone browsers cannot do this.';
+
+  function log(s) {
+    lines.push(s);
+    if (lines.length > 400) lines = lines.slice(-400);
+    logEl.textContent = lines.join('\n');
+    logEl.scrollTop = logEl.scrollHeight;
+  }
+  function setState(s) { stateEl.textContent = s; }
+  function setConnected(on) {
+    ['btnStatus', 'btnLive', 'btnStart', 'btnStop'].forEach(function (id) { $(id).disabled = !on; });
+    $('btnConnect').textContent = on ? 'Disconnect' : 'Connect logger';
+    if (!on) { live = false; $('btnLive').classList.remove('on'); $('btnLive').setAttribute('aria-pressed', 'false'); clearInterval(liveTimer); }
+  }
+  function showCodes(c) {
+    lastCodes = Date.now();
+    [['Fork', c.fork], ['Shock', c.shock]].forEach(function (p) {
+      const pct = Parse.pct(p[1]);
+      $('v' + p[0]).textContent = pct.toFixed(1) + ' %';
+      $('c' + p[0]).textContent = 'code ' + p[1];
+      $('b' + p[0]).style.width = pct + '%';
+    });
+  }
+  function onLine(l) {
+    if (!l) return;
+    const c = Parse.codes(l);
+    if (c) { showCodes(c); return; }                       // live blocks stay out of the raw log
+    if (live && /^(pin mV:|fork [\d.]+ mm|wheel F )/.test(l.trim())) return;
+    log(l);
+    const b = Parse.battery(l); if (b) $('tBatt').textContent = b.pct + ' % · ' + (b.mv / 1000).toFixed(2) + ' V';
+    const s = Parse.sats(l); if (s !== null) $('tSats').textContent = s;
+    const f = Parse.firmware(l); if (f) $('tFw').textContent = f;
+    const r = Parse.run(l); if (r) $('tRun').textContent = r;
+  }
+  function onText(t) { split(t).forEach(onLine); }
+  async function send(cmd) {
+    if (!link) return;
+    try { await link.write(cmd + '\r'); } catch (e) { log('! send failed: ' + e.message); }   // carriage return only: a line feed would stop "live"
+  }
+  async function stopLive() {
+    live = false; clearInterval(liveTimer);
+    $('btnLive').classList.remove('on'); $('btnLive').setAttribute('aria-pressed', 'false');
+    if (link) { try { await link.write('x'); } catch (e) {} }   // any key stops the logger's live printing
+  }
+  async function connect() {
+    if (link) { await stopLive(); const l = link; link = null; await l.close(); setConnected(false); setState('Disconnected'); return; }
+    const l = hasSerial ? SerialLink() : hasUsb ? UsbLink() : null;
+    if (!l) { setState('This browser cannot reach USB devices'); return; }
+    setState('Waiting for you to pick the logger…');
+    try {
+      await l.open(onText, function (err) {
+        if (link === l) { link = null; setConnected(false); setState(err ? 'Connection lost: ' + err.message : 'Disconnected'); }
+      });
+    } catch (e) {
+      setState(e.name === 'NotFoundError' ? 'No logger picked. Is it plugged in, and is the terminal app disconnected?' : 'Could not connect: ' + e.message);
+      log('! ' + e.name + ': ' + e.message);
+      return;
+    }
+    link = l; split = Parse.splitter();
+    setConnected(true); setState('Connected (' + l.kind + ')');
+    log('--- connected via ' + l.kind + ' ---');
+    await link.write('x'); await link.write('\r');          // stop any live printing left running, clear the line
+    setTimeout(function () { send('status'); }, 300);
+  }
+  $('btnConnect').addEventListener('click', connect);
+  $('btnStatus').addEventListener('click', async function () { if (live) await stopLive(); setTimeout(function () { send('status'); }, live ? 200 : 0); });
+  $('btnStart').addEventListener('click', async function () { if (live) await stopLive(); setTimeout(function () { send('start'); }, 200); });
+  $('btnStop').addEventListener('click', async function () { if (live) await stopLive(); setTimeout(function () { send('stop'); }, 200); });
+  $('btnLive').addEventListener('click', async function () {
+    if (live) { await stopLive(); return; }
+    live = true; $('btnLive').classList.add('on'); $('btnLive').setAttribute('aria-pressed', 'true');
+    await send('live 240');                                  // two minutes; re-armed below when it runs out
+    liveTimer = setInterval(function () { if (live && Date.now() - lastCodes > 2500) send('live 240'); }, 1500);
+  });
+  $('btnCopy').addEventListener('click', async function () {
+    const text = navigator.userAgent + '\n' + $('envBox').textContent + '\n' + stateEl.textContent + '\n' + lines.join('\n');
+    try { await navigator.clipboard.writeText(text); $('btnCopy').textContent = 'Copied'; } catch (e) { $('btnCopy').textContent = 'Copy failed'; }
+    setTimeout(function () { $('btnCopy').textContent = 'Copy log'; }, 1500);
+  });
+})();
+if (typeof module !== 'undefined') module.exports = { Parse };
+</script>
+</body>
+</html>
