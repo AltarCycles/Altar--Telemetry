@@ -4,10 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#111111">
-<title>Altar Telemetry - Link test</title>
+<link rel="icon" href="data:,">
+<title>Altar Telemetry</title>
 <style>
-/* Step 1 of the field app: prove a phone browser can talk to the logger over the USB cable.
-   No fonts or scripts are loaded from the network, so this page keeps working with no signal once it is cached. */
+/* The field app. Step 1 proved a phone browser can talk to the logger over the USB cable; step 2 pulls a run off it and decodes it here.
+   No fonts or scripts are loaded from another site: everything is in this folder (index.html, atl.js, getrun.js). */
 *{box-sizing:border-box}
 html,body{margin:0}
 body{background:#111111;color:#CCCCCC;font:15px/1.5 ui-monospace,'Space Mono',Menlo,Consolas,monospace;min-height:100vh;
@@ -20,15 +21,16 @@ h1{font:900 30px/1 Impact,'Big Shoulders Display','Arial Narrow',sans-serif;lett
 button{font:inherit;color:#CCCCCC;min-height:52px;padding:0 16px;background:transparent;border:1px solid #3A3A3A;border-radius:8px;
   letter-spacing:1px;text-transform:uppercase;flex:1 1 130px}
 button:disabled{opacity:.4}
-button.primary{background:#B85C2A;border-color:#B85C2A;color:#111;font-weight:700;font-size:18px;flex-basis:100%}
+button.primary{background:#B85C2A;border-color:#B85C2A;color:#111;font-weight:700;font-size:18px}
+#btnConnect{flex-basis:100%}
 button.on{background:#CCCCCC;color:#111;border-color:#CCCCCC;font-weight:700}
 :focus-visible{outline:2px solid #CCCCCC;outline-offset:2px}
 .card{border:1px solid #3A3A3A;border-radius:10px;padding:14px;margin-top:14px;display:flex;flex-direction:column;gap:10px}
 .earth{background:#4A3728;border-radius:8px;padding:12px}
 #state{font-weight:700;font-size:17px}
 .tiles{display:flex;flex-wrap:wrap;gap:8px}
-.tile{flex:1 1 90px;border:1px solid #3A3A3A;border-radius:8px;padding:10px}
-.tile .v{font-size:20px;font-weight:700}
+.tile{flex:1 1 40%;border:1px solid #3A3A3A;border-radius:8px;padding:10px}
+.tile .v{font-size:17px;font-weight:700}
 .bar{height:26px;border:1px solid #3A3A3A;border-radius:6px;overflow:hidden;background:#1A1A1A}
 .bar>i{display:block;height:100%;width:0;background:#B85C2A;transition:width .25s linear}
 .barhead{display:flex;justify-content:space-between;align-items:baseline}
@@ -36,12 +38,29 @@ button.on{background:#CCCCCC;color:#111;border-color:#CCCCCC;font-weight:700}
 pre{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;line-height:1.45;max-height:46vh;overflow:auto;background:#0B0B0B;
   border:1px solid #2A2A2A;border-radius:8px;padding:10px}
 .hint{color:#999;font-size:13px}
+button.stop{background:#B85C2A;border-color:#B85C2A;color:#111;font-weight:700}
+button.small{min-height:44px;flex:0 0 auto;padding:0 14px}
+#recBox{background:#B85C2A;color:#111;border-radius:8px;padding:12px;font-weight:700;font-size:18px;display:flex;justify-content:space-between;gap:10px}
+#recBox .dot{display:inline-block;width:12px;height:12px;border-radius:50%;background:#111;margin-right:8px;animation:pulse 1s steps(2) infinite}
+@keyframes pulse{50%{opacity:.15}}
+@media (prefers-reduced-motion:reduce){#recBox .dot{animation:none}}
+.note{color:#E0A07A;font-size:13px}
+.runrow{display:flex;align-items:center;justify-content:space-between;gap:10px;border-top:1px solid #2A2A2A;padding:8px 0}
+.runrow:first-child{border-top:0}
+.runrow .nm{font-weight:700}
+.prog{height:14px;border:1px solid #3A3A3A;border-radius:6px;overflow:hidden;background:#1A1A1A}
+.prog>i{display:block;height:100%;width:0;background:#B85C2A}
+canvas{display:block;width:100%;height:230px;touch-action:pan-y;border:1px solid #2A2A2A;border-radius:8px;background:#0B0B0B}
+.key{display:flex;gap:16px;font-size:13px}
+.key i{display:inline-block;width:14px;height:4px;vertical-align:middle;margin-right:6px}
+#readout{min-height:1.5em;font-weight:700}
+.facts{font-size:13px;line-height:1.6}
 [hidden]{display:none!important}
 </style>
 </head>
 <body>
 <h1>Altar Telemetry</h1>
-<div class="sub">Logger link test &middot; step 1 &middot; build 2</div>
+<div class="sub">Field app &middot; step 2 &middot; build 3</div>
 <div class="rule"></div>
 
 <div class="earth" id="envBox"></div>
@@ -49,15 +68,43 @@ pre{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;line-hei
 <div class="card">
   <div class="lab">Logger</div>
   <div id="state" role="status" aria-live="polite">Not connected</div>
+  <div id="recBox" hidden role="status" aria-live="polite"><span><span class="dot"></span><span id="recText">RECORDING</span></span><span id="recTime"></span></div>
   <div class="row">
     <button class="primary" id="btnConnect" type="button">Connect logger</button>
-    <button id="btnStatus" type="button" disabled>Status</button>
-    <button id="btnLive" type="button" disabled aria-pressed="false">Live</button>
     <button id="btnStart" type="button" disabled>Start run</button>
     <button id="btnStop" type="button" disabled>Stop run</button>
+    <button id="btnStatus" type="button" disabled>Status</button>
+    <button id="btnLive" type="button" disabled aria-pressed="false">Live</button>
   </div>
+  <div class="note" id="cmdNote" role="status" aria-live="polite" hidden></div>
   <button id="btnAlt" type="button" hidden style="min-height:44px"></button>
-  <div class="hint">Plug the logger into this phone with a USB-C cable first. If another app (a serial terminal) is connected to it, disconnect there, then tap Connect.</div>
+  <div class="hint" id="plugHint">Plug the logger into this phone with a USB-C cable first. If another app (a serial terminal) is connected to it, disconnect there, then tap Connect.</div>
+</div>
+
+<div class="card">
+  <div class="barhead"><span class="lab">Runs on the logger</span><span><button id="btnList" class="small" type="button" disabled>Refresh</button></span></div>
+  <div id="runList"><div class="hint">Connect the logger to see its runs.</div></div>
+  <div id="dlBox" hidden>
+    <div class="barhead"><span id="dlText">Downloading</span><span><button id="btnCancel" class="small" type="button">Cancel</button></span></div>
+    <div class="prog" role="progressbar" aria-label="Download progress" aria-valuemin="0" aria-valuemax="100" id="dlProg"><i id="dlBar"></i></div>
+  </div>
+  <div class="note" id="runNote" role="status" aria-live="polite" hidden></div>
+  <div class="row"><button id="btnOpen" class="small" type="button" style="flex:1 1 100%">Open a .ATL file saved on this phone</button></div>
+  <input type="file" id="fileIn" hidden>
+</div>
+
+<div class="card" id="runCard" hidden>
+  <div class="barhead"><span class="big" id="rvTitle"></span><span class="hint" id="rvLen"></span></div>
+  <div class="note" id="rvWarn" hidden></div>
+  <div class="key"><span><i style="background:#B85C2A"></i>FORK</span><span><i style="background:#CCCCCC"></i>SHOCK</span><span class="hint" id="rvUnit"></span></div>
+  <canvas id="trace" role="img" aria-label="Fork and shock position over time"></canvas>
+  <div id="readout" class="hint">Drag across the trace to read values.</div>
+  <div class="facts" id="rvFacts"></div>
+  <div class="row">
+    <button id="btnCsv" type="button">Save CSV</button>
+    <button id="btnAtl" type="button">Save .ATL</button>
+  </div>
+  <div class="hint">CSV is the six columns the analysis workspace imports (time, fork, shock, speed, lat, lon). The .ATL file is the complete recording.</div>
 </div>
 
 <div class="card">
@@ -79,7 +126,7 @@ pre{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;line-hei
     <div class="barhead"><span>SHOCK</span><span><span class="big" id="vShock">-</span> <span class="hint" id="cShock"></span></span></div>
     <div class="bar" role="img" aria-label="Shock position"><i id="bShock"></i></div>
   </div>
-  <div class="hint" id="liveHint">Tap Live. The logger reports twice a second in this test build.</div>
+  <div class="hint" id="liveHint">Tap Live. The logger reports twice a second.</div>
 </div>
 
 <div class="card">
@@ -87,6 +134,8 @@ pre{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;line-hei
   <pre id="log" aria-label="Console output"></pre>
 </div>
 
+<script src="atl.js"></script>
+<script src="getrun.js"></script>
 <script>
 'use strict';
 // ---------- pure helpers (tested in tests/link.test.mjs) ----------
@@ -106,7 +155,26 @@ const Parse = {
     m = /^run (\d+) closed/.exec(line); if (m) return 'idle, last run ' + m[1];
     return null;
   },
+  // Is the logger recording? { on, run, fresh } from any line that says so, else null. fresh = this line is the start itself.
+  rec(line) {
+    let m = /^recording run (\d+)/.exec(line); if (m) return { on: true, run: +m[1], fresh: true };
+    m = /^run\s*:\s*recording run (\d+)/.exec(line); if (m) return { on: true, run: +m[1], fresh: false };
+    m = /^run\s*:\s*idle, last run (\d+)/.exec(line); if (m) return { on: false, run: +m[1], fresh: false };
+    m = /^run (\d+) closed/.exec(line); if (m) return { on: false, run: +m[1], fresh: true };
+    if (/^not recording/.test(line)) return { on: false, run: null, fresh: false };
+    if (/^(start )?refused: already recording/.test(line)) return { on: true, run: null, fresh: false };
+    return null;
+  },
+  refused(line) { const m = /^(?:start )?refused: (.+)$/.exec(line); return m ? m[1] : null; },
   pct(code) { return Math.max(0, Math.min(100, code / 65535 * 100)); },
+  clock(sec) { sec = Math.max(0, Math.floor(sec)); return Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0'); },
+  kb(bytes) { return bytes < 1024 ? bytes + ' B' : bytes < 1048576 ? (bytes / 1024).toFixed(bytes < 10240 ? 1 : 0) + ' KB' : (bytes / 1048576).toFixed(1) + ' MB'; },
+  // File name for a saved run: RUN0005_2026-12-23_2341Z when the log has GPS time, else RUN0005
+  saveName(name, startUtc) {
+    const base = name.replace(/\.ATL$/i, '');
+    const m = startUtc && /^(\d{4}-\d{2}-\d{2}) (\d{2}):(\d{2})/.exec(startUtc);
+    return m ? base + '_' + m[1] + '_' + m[2] + m[3] + 'Z' : base;
+  },
   // Splits a byte/character stream into lines. A bare prompt ("> ") stays in the tail until more text arrives.
   splitter() {
     let tail = '';
@@ -118,6 +186,25 @@ const Parse = {
     };
   }
 };
+
+// Min and max of each series per pixel column, so a one-sample spike still shows at any zoom. Pure; tested.
+function envelope(values, n, width) {
+  const lo = new Float32Array(width).fill(NaN), hi = new Float32Array(width).fill(NaN);
+  if (n < 1) return { lo: lo, hi: hi };
+  for (let i = 0; i < n; i++) {
+    const v = values[i];
+    if (v !== v) continue;
+    const x = n === 1 ? 0 : Math.min(width - 1, Math.floor(i * width / n));
+    if (!(lo[x] <= v)) lo[x] = v;
+    if (!(hi[x] >= v)) hi[x] = v;
+  }
+  return { lo: lo, hi: hi };
+}
+function seriesRange(values, n) {
+  let lo = Infinity, hi = -Infinity;
+  for (let i = 0; i < n; i++) { const v = values[i]; if (v === v) { if (v < lo) lo = v; if (v > hi) hi = v; } }
+  return lo === Infinity ? null : { lo: lo, hi: hi };
+}
 
 // ---------- transports: Web Serial where the browser has it, WebUSB (CDC-ACM by hand) otherwise ----------
 const PICO_VID = 0x2E8A;
@@ -199,6 +286,10 @@ if (typeof document !== 'undefined') (function () {
   const $ = function (id) { return document.getElementById(id); };
   const logEl = $('log'), stateEl = $('state');
   let link = null, live = false, lines = [], split = Parse.splitter(), liveTimer = null, lastCodes = 0;
+  let tap = null;                 // while a list or download runs, console lines go to it first
+  let busy = null;                // 'list' | 'download' | null
+  let rec = { known: false, on: false, run: null, since: 0 }, recTimer = null, startPending = 0;
+  let runs = [], have = {}, shown = null, dlAbort = null, cursorX = null;
 
   const hasSerial = 'serial' in navigator, hasUsb = 'usb' in navigator;
   // Chrome on Android has Web Serial, but only for Bluetooth ports: a cabled logger never shows up in its picker
@@ -218,7 +309,7 @@ if (typeof document !== 'undefined') (function () {
   }
   $('envBox').textContent = (hasSerial || hasUsb)
     ? 'This browser can reach USB devices (' + [hasSerial ? 'Web Serial' : null, hasUsb ? 'WebUSB' : null].filter(Boolean).join(' + ') + (isAndroid ? ', Android' : '') + ').' + (window.isSecureContext ? '' : ' But this page is not on https, so the browser will refuse.')
-    : 'This browser cannot reach USB devices. Open this page in Chrome on Android, or Chrome or Edge on a computer. iPhone browsers cannot do this.';
+    : 'This browser cannot reach USB devices, so it cannot talk to the logger. Open this page in Chrome on Android, or Chrome or Edge on a computer. iPhone browsers cannot do this. You can still open a saved .ATL file below.';
 
   function log(s) {
     lines.push(s);
@@ -227,11 +318,42 @@ if (typeof document !== 'undefined') (function () {
     logEl.scrollTop = logEl.scrollHeight;
   }
   function setState(s) { stateEl.textContent = s; }
-  function setConnected(on) {
-    ['btnStatus', 'btnLive', 'btnStart', 'btnStop'].forEach(function (id) { $(id).disabled = !on; });
+  function note(id, text) { const el = $(id); el.textContent = text || ''; el.hidden = !text; }
+
+  // ----- buttons follow three facts: connected, busy (list or download), recording -----
+  function refresh() {
+    const on = !!link, free = on && !busy;
     $('btnConnect').textContent = on ? 'Disconnect' : 'Connect logger';
-    if (!on) { live = false; $('btnLive').classList.remove('on'); $('btnLive').setAttribute('aria-pressed', 'false'); clearInterval(liveTimer); }
+    $('btnConnect').classList.toggle('primary', !on);        // once connected, Start and Stop are the main buttons
+    $('btnConnect').disabled = busy === 'download';
+    $('btnStatus').disabled = !free;
+    $('btnLive').disabled = !free;
+    $('btnStart').disabled = !free || !rec.known || rec.on || startPending > 0;
+    $('btnStop').disabled = !free || !rec.known || !rec.on;
+    $('btnStart').textContent = startPending ? 'Starting…' : rec.on ? 'Recording' : 'Start run';
+    $('btnStop').classList.toggle('stop', on && rec.on);
+    $('btnList').disabled = !free;
+    $('plugHint').hidden = on;
+    $('recBox').hidden = !(on && rec.on);
+    if (on && rec.on) {
+      $('recText').textContent = 'RECORDING' + (rec.run ? ' RUN ' + rec.run : '');
+      $('recTime').textContent = rec.since ? Parse.clock((Date.now() - rec.since) / 1000) : '';
+    }
+    document.querySelectorAll('#runList button').forEach(function (b) { b.disabled = (!free || rec.on) && b.dataset.act === 'get'; });
   }
+  function setRec(r) {
+    const was = rec.on;
+    rec.known = true; rec.on = r.on;
+    if (r.run) rec.run = r.run;
+    if (r.on && !was) rec.since = r.fresh ? Date.now() : 0;        // a run found already going has no known start time
+    if (!r.on) rec.since = 0;
+    startPending = 0;
+    clearInterval(recTimer);
+    if (rec.on) recTimer = setInterval(refresh, 1000);
+    if (was && !r.on && link && !busy) setTimeout(listRuns, 600);  // the run that just closed is now on the card
+    refresh();
+  }
+
   function showCodes(c) {
     lastCodes = Date.now();
     [['Fork', c.fork], ['Shock', c.shock]].forEach(function (p) {
@@ -242,35 +364,48 @@ if (typeof document !== 'undefined') (function () {
     });
   }
   function onLine(l) {
+    if (tap) { tap(l); if (/^D /.test(l)) return; }          // file data stays out of the raw log
     if (!l) return;
     const c = Parse.codes(l);
-    if (c) { showCodes(c); return; }                       // live blocks stay out of the raw log
-    if (live && /^(pin mV:|fork [\d.]+ mm|wheel F )/.test(l.trim())) return;
+    if (c) { showCodes(c); return; }                         // live blocks stay out of the raw log
+    if (/^\s*(pin mV:|fork [\d.]+ mm|wheel F |imu raw )/.test(l) || /^\(live stopped\)|^\(\d+ line\(s\) at/.test(l)) return;
     log(l);
     const b = Parse.battery(l); if (b) $('tBatt').textContent = b.pct + ' % · ' + (b.mv / 1000).toFixed(2) + ' V';
     const s = Parse.sats(l); if (s !== null) $('tSats').textContent = s;
     const f = Parse.firmware(l); if (f) $('tFw').textContent = f;
-    const r = Parse.run(l); if (r) $('tRun').textContent = r;
+    const r = Parse.run(l); if (r) $('tRun').textContent = r.replace('idle, last run', 'idle, last').replace('recording run', 'recording');
+    const rc = Parse.rec(l); if (rc) setRec(rc);
+    const why = Parse.refused(l);
+    if (why) { startPending = 0; note('cmdNote', /already recording/.test(why) ? '' : 'The logger refused to start: ' + why + '.'); refresh(); }
   }
   function onText(t) { split(t).forEach(onLine); }
+  // A carriage return first: if "live" is printing, that stops it and is swallowed; otherwise an empty line does nothing.
+  // Never a line feed: the logger treats it as a second key press.
   async function send(cmd) {
     if (!link) return;
-    try { await link.write(cmd + '\r'); } catch (e) { log('! send failed: ' + e.message); }   // carriage return only: a line feed would stop "live"
+    try { await link.write('\r' + cmd + '\r'); } catch (e) { log('! send failed: ' + e.message); }
   }
   async function stopLive() {
     live = false; clearInterval(liveTimer);
     $('btnLive').classList.remove('on'); $('btnLive').setAttribute('aria-pressed', 'false');
-    if (link) { try { await link.write('x'); } catch (e) {} }   // any key stops the logger's live printing
+    if (link) { try { await link.write('\r'); } catch (e) {} }
+    await new Promise(function (res) { setTimeout(res, 150); });
+  }
+  function dropped(err) {
+    link = null; tap = null; busy = null; live = false; clearInterval(liveTimer); clearInterval(recTimer);
+    $('btnLive').classList.remove('on'); $('btnLive').setAttribute('aria-pressed', 'false');
+    rec = { known: false, on: false, run: null, since: 0 }; startPending = 0;
+    setState(err ? 'Connection lost: ' + err.message : 'Disconnected');
+    $('dlBox').hidden = true;
+    renderRuns(); refresh();
   }
   async function connect() {
-    if (link) { await stopLive(); const l = link; link = null; await l.close(); setConnected(false); setState('Disconnected'); return; }
+    if (link) { await stopLive(); const l = link; link = null; try { await l.close(); } catch (e) {} dropped(null); return; }
     const l = method ? makers[method]() : null;
     if (!l) { setState('This browser cannot reach USB devices'); return; }
     setState('Waiting for you to pick the logger (' + method + ')…');
     try {
-      await l.open(onText, function (err) {
-        if (link === l) { link = null; setConnected(false); setState(err ? 'Connection lost: ' + err.message : 'Disconnected'); }
-      });
+      await l.open(onText, function (err) { if (link === l) dropped(err); });
     } catch (e) {
       setState(e.name === 'NotFoundError' ? 'No logger picked (' + method + '). Is it plugged in, and is the terminal app closed?' : 'Could not connect (' + method + '): ' + e.message);
       log('! ' + method + ' ' + e.name + ': ' + e.message);
@@ -278,32 +413,215 @@ if (typeof document !== 'undefined') (function () {
       return;
     }
     link = l; split = Parse.splitter();
-    setConnected(true); setState('Connected (' + l.kind + ')'); $('btnAlt').hidden = true;
+    setState('Connected (' + l.kind + ')'); $('btnAlt').hidden = true; note('cmdNote', ''); note('runNote', '');
     log('--- connected via ' + l.kind + ' ---');
-    await link.write('x'); await link.write('\r');          // stop any live printing left running, clear the line
+    refresh();
+    // Whatever the logger was doing: the first delete key stops a live printout or a download, the rest empty its line buffer.
+    await link.write('\x7F'.repeat(100) + '\r');
     setTimeout(function () { send('status'); }, 300);
+    setTimeout(function () { if (link === l && !busy) listRuns(); }, 1100);
   }
+
+  // ----- runs on the logger -----
+  const io = { write: function (s) { return link.write(s); }, setLineHandler: function (fn) { tap = fn; } };
+  function renderRuns() {
+    const box = $('runList');
+    box.textContent = '';
+    if (!link && !runs.length) { box.innerHTML = '<div class="hint">Connect the logger to see its runs.</div>'; return; }
+    if (!runs.length) { box.innerHTML = '<div class="hint">No runs on the card.</div>'; return; }
+    runs.forEach(function (r) {
+      const row = document.createElement('div'); row.className = 'runrow';
+      const got = have[r.name + ':' + r.size];
+      const left = document.createElement('div');
+      const nm = document.createElement('span'); nm.className = 'nm'; nm.textContent = 'Run ' + r.run;
+      const sz = document.createElement('span'); sz.className = 'hint'; sz.textContent = ' · ' + Parse.kb(r.size) + (rec.on && r.run === rec.run ? ' · recording' : '');
+      left.appendChild(nm); left.appendChild(sz);
+      const btn = document.createElement('button'); btn.type = 'button'; btn.className = 'small';
+      btn.textContent = got ? 'View' : 'Get'; btn.dataset.act = got ? 'view' : 'get';
+      btn.setAttribute('aria-label', (got ? 'View run ' : 'Download run ') + r.run);
+      btn.addEventListener('click', function () { if (got) showRun(got, r.name); else getRun(r); });
+      row.appendChild(left); row.appendChild(btn); box.appendChild(row);
+    });
+    refresh();
+  }
+  async function listRuns() {
+    if (!link || busy) return;
+    if (live) await stopLive();
+    busy = 'list'; refresh(); note('runNote', '');
+    try { runs = await GetRun.list(io); }
+    catch (e) { note('runNote', e.message); log('! list: ' + e.message); }
+    finally { tap = null; busy = null; }
+    renderRuns(); refresh();
+  }
+  async function getRun(r) {
+    if (!link || busy) return;
+    if (rec.on) { note('runNote', 'Stop the run first. The logger does not send files while it is recording.'); return; }
+    if (live) await stopLive();
+    busy = 'download'; refresh(); note('runNote', '');
+    dlAbort = new AbortController();
+    $('dlBox').hidden = false; $('dlBar').style.width = '0'; $('dlText').textContent = 'Run ' + r.run + ' · starting';
+    let lock = null, lastPaint = 0;
+    try { if (navigator.wakeLock) lock = await navigator.wakeLock.request('screen'); } catch (e) {}   // a sleeping screen pauses the page
+    try {
+      const res = await GetRun.download(io, r.run, {
+        signal: dlAbort.signal,
+        onProgress: function (p) {
+          const now = Date.now();
+          if (now - lastPaint < 150 && p.got < p.size) return;
+          lastPaint = now;
+          const pct = p.size ? p.got / p.size * 100 : 0;
+          $('dlBar').style.width = pct + '%'; $('dlProg').setAttribute('aria-valuenow', Math.round(pct));
+          $('dlText').textContent = 'Run ' + r.run + ' · ' + Parse.kb(p.got) + ' of ' + Parse.kb(p.size) + (p.restarts ? ' · ' + p.restarts + ' retr' + (p.restarts === 1 ? 'y' : 'ies') : '');
+        }
+      });
+      log('--- got ' + res.name + ': ' + res.bytes.length + ' bytes in ' + (res.ms / 1000).toFixed(1) + ' s (' + Parse.kb(Math.round(res.bytes.length / Math.max(res.ms, 1) * 1000)) + '/s), ' + res.restarts + ' retries, ' + res.requests + ' request(s) ---');
+      have[res.name + ':' + res.bytes.length] = res.bytes;
+      showRun(res.bytes, res.name);
+    } catch (e) {
+      note('runNote', e.message);
+      log('! download run ' + r.run + ': ' + e.message);
+    } finally {
+      tap = null; busy = null; dlAbort = null; $('dlBox').hidden = true;
+      if (lock) { try { lock.release(); } catch (e) {} }
+      renderRuns(); refresh();
+    }
+  }
+  $('btnList').addEventListener('click', listRuns);
+  $('btnCancel').addEventListener('click', function () { if (dlAbort) dlAbort.abort(); });
+
+  // ----- one run on screen -----
+  function showRun(bytes, name) {
+    let logd, info, cols;
+    try { logd = ATL.decode(bytes); info = ATL.info(logd); cols = ATL.columns(logd, 1); }
+    catch (e) { note('runNote', name + ' did not decode: ' + e.message); log('! decode ' + name + ': ' + e.message); return; }
+    shown = { bytes: bytes, name: name, log: logd, info: info, cols: cols };
+    cursorX = null;
+    const n = function (x) { return x.toLocaleString('en-US'); };
+    $('runCard').hidden = false;
+    $('rvTitle').textContent = name.replace(/\.ATL$/i, '');
+    $('rvLen').textContent = info.seconds.toFixed(1) + ' s';
+    $('rvUnit').textContent = info.calibrated ? 'mm' : '% of pot range';
+    const warn = [];
+    if (!info.cleanEnd) warn.push('This file has no end record: the recording was cut short (power lost, or the file is incomplete).');
+    if (info.crcErrors) warn.push(n(info.crcErrors) + ' damaged block(s) were skipped.');
+    if (info.lost) warn.push('The logger lost ' + n(info.lost) + ' sample(s) while recording.');
+    if (!info.calibrated) warn.push('Not calibrated: fork and shock show the percentage of each pot\'s electrical range, not millimetres of travel.');
+    note('rvWarn', warn.join(' '));
+    const fr = seriesRange(cols.fork, cols.n), sr = seriesRange(cols.shock, cols.n), u = info.calibrated ? ' mm' : ' %';
+    const fix = seriesRange(cols.speed, cols.n);
+    const facts = [
+      info.startUtc ? 'Started ' + info.startUtc + ' UTC (GPS clock)' : 'Start time unknown (no GPS time when the run began)',
+      n(info.fastSamples) + ' samples at ' + n(info.fastHz) + ' per second · logger firmware ' + info.firmware,
+      fr ? 'Fork ' + fr.lo.toFixed(1) + ' to ' + fr.hi.toFixed(1) + u + ' · Shock ' + (sr ? sr.lo.toFixed(1) + ' to ' + sr.hi.toFixed(1) + u : 'no data') : 'No position data',
+      fix ? 'GPS speed up to ' + fix.hi.toFixed(1) + ' mph' : 'No GPS fix during this run',
+      info.markers ? n(info.markers) + ' button marker(s)' : null
+    ].filter(Boolean);
+    const box = $('rvFacts'); box.textContent = '';
+    facts.forEach(function (f) { const d = document.createElement('div'); d.textContent = f; box.appendChild(d); });
+    $('readout').textContent = 'Drag across the trace to read values.'; $('readout').className = 'hint';
+    draw();
+    $('runCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+  function draw() {
+    if (!shown) return;
+    const cv = $('trace'), dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight;
+    if (!W || !H) return;
+    cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+    const g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const c = shown.cols, padL = 34, padB = 20, padT = 8, pw = W - padL - 6, ph = H - padT - padB;
+    const fr = seriesRange(c.fork, c.n), sr = seriesRange(c.shock, c.n);
+    const cal = shown.info.cal, full = shown.info.calibrated ? Math.max(cal.fork_stroke_um, cal.shock_stroke_um) / 1000 : 100;
+    const top = Math.max(full, fr ? fr.hi : 0, sr ? sr.hi : 0), bot = Math.min(0, fr ? fr.lo : 0, sr ? sr.lo : 0);
+    const y = function (v) { return padT + ph - (v - bot) / (top - bot || 1) * ph; };
+    g.clearRect(0, 0, W, H);
+    g.font = '11px ui-monospace,Menlo,Consolas,monospace'; g.fillStyle = '#999'; g.strokeStyle = '#2A2A2A'; g.lineWidth = 1;
+    for (let k = 0; k <= 4; k++) {
+      const v = bot + (top - bot) * k / 4, yy = Math.round(y(v)) + 0.5;
+      g.beginPath(); g.moveTo(padL, yy); g.lineTo(padL + pw, yy); g.stroke();
+      g.textAlign = 'right'; g.textBaseline = 'middle'; g.fillText(v.toFixed(0), padL - 5, yy);
+    }
+    const dur = c.n ? c.t[c.n - 1] : 0;
+    g.textBaseline = 'top'; g.textAlign = 'left'; g.fillText('0 s', padL, padT + ph + 5);
+    g.textAlign = 'right'; g.fillText(dur.toFixed(1) + ' s', padL + pw, padT + ph + 5);
+    const cols = Math.max(1, Math.floor(pw));
+    [[c.shock, '#CCCCCC'], [c.fork, '#B85C2A']].forEach(function (sset) {
+      const e = envelope(sset[0], c.n, cols);
+      g.strokeStyle = sset[1]; g.lineWidth = 1.5; g.lineJoin = 'round'; g.beginPath();
+      let pen = false;
+      for (let x = 0; x < cols; x++) {
+        if (e.lo[x] !== e.lo[x]) { pen = false; continue; }
+        const xx = padL + x + 0.5;
+        if (!pen) { g.moveTo(xx, y(e.lo[x])); pen = true; } else g.lineTo(xx, y(e.lo[x]));
+        if (e.hi[x] !== e.lo[x]) g.lineTo(xx, y(e.hi[x]));
+      }
+      g.stroke();
+    });
+    if (cursorX !== null && c.n) {
+      const fx = Math.max(0, Math.min(1, (cursorX - padL) / pw)), i = Math.min(c.n - 1, Math.round(fx * (c.n - 1)));
+      const xx = Math.round(padL + fx * pw) + 0.5;
+      g.strokeStyle = '#777'; g.lineWidth = 1; g.beginPath(); g.moveTo(xx, padT); g.lineTo(xx, padT + ph); g.stroke();
+      const u = shown.info.calibrated ? ' mm' : ' %', v = function (a) { return a[i] === a[i] ? a[i].toFixed(1) + u : '-'; };
+      $('readout').className = '';
+      $('readout').textContent = c.t[i].toFixed(3) + ' s · FORK ' + v(c.fork) + ' · SHOCK ' + v(c.shock) + (c.speed[i] === c.speed[i] ? ' · ' + c.speed[i].toFixed(1) + ' mph' : '');
+    }
+  }
+  (function () {
+    const cv = $('trace');
+    const at = function (ev) { cursorX = ev.clientX - cv.getBoundingClientRect().left; draw(); };
+    cv.addEventListener('pointerdown', function (ev) { try { cv.setPointerCapture(ev.pointerId); } catch (e) {} at(ev); });
+    cv.addEventListener('pointermove', function (ev) { if (ev.pointerType === 'mouse' ? ev.buttons : true) at(ev); });
+    window.addEventListener('resize', draw);
+  })();
+  function saveBlob(parts, type, filename) {
+    const url = URL.createObjectURL(new Blob(parts, { type: type }));
+    const a = document.createElement('a'); a.href = url; a.download = filename;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(function () { URL.revokeObjectURL(url); }, 60000);
+  }
+  $('btnCsv').addEventListener('click', function () {
+    if (shown) saveBlob(ATL.csvChunks(shown.log, { basic: true }), 'text/csv', Parse.saveName(shown.name, shown.info.startUtc) + '.csv');
+  });
+  $('btnAtl').addEventListener('click', function () {
+    if (shown) saveBlob([shown.bytes], 'application/octet-stream', Parse.saveName(shown.name, shown.info.startUtc) + '.ATL');
+  });
+  $('btnOpen').addEventListener('click', function () { $('fileIn').click(); });
+  $('fileIn').addEventListener('change', async function () {
+    const f = this.files && this.files[0]; this.value = '';
+    if (!f) return;
+    note('runNote', '');
+    const m = /RUN\d{4}/i.exec(f.name);
+    showRun(new Uint8Array(await f.arrayBuffer()), m ? m[0].toUpperCase() + '.ATL' : f.name);
+  });
+
+  // ----- logger buttons -----
   $('btnConnect').addEventListener('click', connect);
   $('btnAlt').addEventListener('click', function () {
     method = order.filter(function (m) { return m !== method; })[0] || method;
     connect();
   });
-  $('btnStatus').addEventListener('click', async function () { if (live) await stopLive(); setTimeout(function () { send('status'); }, live ? 200 : 0); });
-  $('btnStart').addEventListener('click', async function () { if (live) await stopLive(); setTimeout(function () { send('start'); }, 200); });
-  $('btnStop').addEventListener('click', async function () { if (live) await stopLive(); setTimeout(function () { send('stop'); }, 200); });
+  $('btnStatus').addEventListener('click', function () { send('status'); });
+  $('btnStart').addEventListener('click', function () {
+    note('cmdNote', '');
+    startPending = Date.now(); refresh();
+    send('start');
+    const mine = startPending;
+    setTimeout(function () { if (startPending === mine) { startPending = 0; refresh(); send('status'); } }, 3000);   // no answer: ask where things stand
+  });
+  $('btnStop').addEventListener('click', function () { note('cmdNote', ''); send('stop'); });
   $('btnLive').addEventListener('click', async function () {
     if (live) { await stopLive(); return; }
     live = true; $('btnLive').classList.add('on'); $('btnLive').setAttribute('aria-pressed', 'true');
-    await send('live 240');                                  // two minutes; re-armed below when it runs out
-    liveTimer = setInterval(function () { if (live && Date.now() - lastCodes > 2500) send('live 240'); }, 1500);
+    await send('live 240');                                  // two minutes; re-armed below when it runs out or another command stopped it
+    liveTimer = setInterval(function () { if (live && !busy && Date.now() - lastCodes > 2500) send('live 240'); }, 1500);
   });
   $('btnCopy').addEventListener('click', async function () {
     const text = navigator.userAgent + '\n' + $('envBox').textContent + '\n' + stateEl.textContent + '\n' + lines.join('\n');
     try { await navigator.clipboard.writeText(text); $('btnCopy').textContent = 'Copied'; } catch (e) { $('btnCopy').textContent = 'Copy failed'; }
     setTimeout(function () { $('btnCopy').textContent = 'Copy log'; }, 1500);
   });
+  refresh();
 })();
-if (typeof module !== 'undefined') module.exports = { Parse };
+if (typeof module !== 'undefined') module.exports = { Parse, envelope, seriesRange };
 </script>
 </body>
 </html>

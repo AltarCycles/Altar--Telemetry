@@ -1,0 +1,199 @@
+// Run: node tests/page.e2e.mjs [screenshot folder]      Needs Playwright and Chrome (not part of the plain "node tests/*.test.mjs" set).
+// Drives the real page at phone size against a made-up USB device that speaks the logger's console, so the page's own WebUSB code,
+// its line handling, the download, the decode and the drawing all run. What it cannot show: how a real phone's USB timing behaves.
+import { createRequire } from 'node:module';
+import { readFileSync, mkdirSync } from 'node:fs';
+import { createServer } from 'node:http';
+import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
+
+const require = createRequire(import.meta.url);
+let chromium;
+try { ({ chromium } = require('playwright')); } catch (e) { ({ chromium } = require('/opt/npm-tools/node_modules/playwright')); }
+const here = path.dirname(fileURLToPath(import.meta.url)), docs = path.join(here, '..', 'docs');
+const shots = process.argv[2]; if (shots) mkdirSync(shots, { recursive: true });
+const fixture = readFileSync(path.join(here, 'fixtures', 'RUN0002-bench.ATL'));
+const fakeSrc = readFileSync(path.join(here, 'fake-logger.mjs'), 'utf8').replace('export function', 'function') + '\nwindow.fakeLogger = fakeLogger;';
+
+const types = { '.html': 'text/html', '.js': 'text/javascript' };
+const server = createServer((req, res) => {
+  const f = path.join(docs, req.url === '/' ? 'index.html' : req.url.split('?')[0]);
+  try { const b = readFileSync(f); res.writeHead(200, { 'content-type': types[path.extname(f)] || 'application/octet-stream' }); res.end(b); }
+  catch (e) { res.writeHead(404); res.end(); }
+});
+await new Promise((r) => server.listen(0, '127.0.0.1', r));
+const url = 'http://127.0.0.1:' + server.address().port + '/';
+
+// In the page: a USB device whose bulk endpoints are wired to the stand-in logger. Output comes back in odd-sized pieces, as on a real link.
+function installFakeUsb(arg) {
+  const fixtureB64 = arg.file, lossy = arg.lossy;
+  const bin = atob(fixtureB64), file = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) file[i] = bin.charCodeAt(i);
+  let out = '', waiter = null, dtr = false;
+  const pump = () => { if (waiter && out.length) { const w = waiter; waiter = null; w(); } };
+  const logger = fakeLogger({ 1: file.subarray(0, 97280), 2: file }, Object.assign({ raw: (t) => { if (dtr) { out += t; pump(); } }, newRunFile: file.subarray(0, 58368), chunkMs: 2 }, lossy || {}));
+  window.__logger = logger;
+  const dev = {
+    opened: false, configuration: null,
+    async open() { this.opened = true; },
+    async selectConfiguration() {
+      this.configuration = { interfaces: [
+        { interfaceNumber: 0, alternates: [{ interfaceClass: 0x02, endpoints: [{ type: 'interrupt', direction: 'in', endpointNumber: 1 }] }] },
+        { interfaceNumber: 1, alternates: [{ interfaceClass: 0x0A, endpoints: [{ type: 'bulk', direction: 'out', endpointNumber: 2 }, { type: 'bulk', direction: 'in', endpointNumber: 2 }] }] }] };
+    },
+    async claimInterface() {},
+    async controlTransferOut(setup) { if (setup.request === 0x22) dtr = !!(setup.value & 1); return { status: 'ok' }; },
+    async transferIn(ep, len) {
+      if (!out.length) await new Promise((res) => { waiter = res; });
+      if (!this.opened) throw new DOMException('The device was disconnected.', 'NetworkError');
+      const n = Math.min(len, out.length, 64 * (1 + Math.floor(Math.random() * 40)) - (Math.random() < 0.3 ? 17 : 0));
+      const piece = out.slice(0, Math.max(1, n)); out = out.slice(piece.length);
+      return { status: 'ok', data: new DataView(new TextEncoder().encode(piece).buffer) };
+    },
+    async transferOut(ep, data) { await logger.write(new TextDecoder().decode(data)); return { status: 'ok' }; },
+    async clearHalt() {},
+    async close() { this.opened = false; if (waiter) { const w = waiter; waiter = null; w(); } }
+  };
+  Object.defineProperty(navigator, 'usb', { value: { requestDevice: async () => dev }, configurable: true });
+}
+
+const browser = await chromium.launch({ channel: 'chrome', headless: true });
+const errors = [];
+async function open(lossy) {
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, hasTouch: true, acceptDownloads: true,
+    userAgent: 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36' });
+  const page = await ctx.newPage();
+  page.on('pageerror', (e) => errors.push(String(e)));
+  page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+  const outside = [];
+  page.on('request', (r) => { if (!r.url().startsWith(url) && !r.url().startsWith('blob:')) outside.push(r.url()); });
+  await page.addInitScript(fakeSrc);
+  await page.addInitScript(installFakeUsb, { file: fixture.toString('base64'), lossy: lossy || null });
+  await page.goto(url);
+  return { page, ctx, outside };
+}
+const text = (page, sel) => page.locator(sel).innerText();
+const shot = async (page, name) => { if (shots) await page.screenshot({ path: path.join(shots, name + '.png'), fullPage: true }); };
+
+// ---- 1. connect: status parsed, no stray "unknown command", run list filled in, buttons match an idle logger ----
+{
+  const { page, ctx, outside } = await open();
+  assert.match(await text(page, '#envBox'), /WebUSB, Android/);
+  await shot(page, '1-start');
+  await page.click('#btnConnect');
+  try { await page.waitForFunction(() => document.querySelectorAll('#runList .runrow').length === 2, null, { timeout: 6000 }); }
+  catch (e) { console.log('STATE', await text(page, '#state'), '\nLOG', await text(page, '#log'), '\nRUNS', await text(page, '#runList'), '\nERR', errors); throw e; }
+  assert.equal(await text(page, '#state'), 'Connected (WebUSB)');
+  assert.equal(await text(page, '#tBatt'), '92 % · 4.18 V'); assert.equal(await text(page, '#tSats'), '16'); assert.equal(await text(page, '#tFw'), '0.3.1');
+  let raw = await text(page, '#log');
+  assert.doesNotMatch(raw, /unknown command/);
+  assert.match(await text(page, '#runList'), /Run 2\s*· 191 KB[\s\S]*Run 1\s*· 95 KB/);
+  assert.equal(await page.isDisabled('#btnStop'), true); assert.equal(await page.isDisabled('#btnStart'), false);
+  assert.equal(await page.isHidden('#recBox'), true);
+  await shot(page, '2-connected');
+
+  // ---- 2. start: one tap, the state is plain, Start cannot be tapped again; stop: the new run appears in the list ----
+  await page.click('#btnStart');
+  await page.waitForSelector('#recBox:not([hidden])');
+  assert.match(await text(page, '#recBox'), /RECORDING RUN 3/);
+  assert.equal(await page.isDisabled('#btnStart'), true); assert.equal(await text(page, '#btnStart'), 'RECORDING');
+  assert.equal(await page.isDisabled('#btnStop'), false);
+  assert.equal(await page.locator('#runList button[data-act=get]').first().isDisabled(), true, 'no downloads while recording');
+  await page.waitForFunction(() => /0:01/.test(document.getElementById('recTime').textContent));
+  await shot(page, '3-recording');
+  await page.click('#btnStop');
+  await page.waitForFunction(() => document.querySelectorAll('#runList .runrow').length === 3);
+  assert.equal(await page.isHidden('#recBox'), true);
+  assert.match(await text(page, '#runList'), /Run 3\s*· 57 KB/);
+  assert.deepEqual(await page.evaluate(() => window.__logger.log.commands.filter((c) => c === 'start').length), 1);
+
+  // ---- 3. live: bars move, the blocks stay out of the raw log; a command during live still works and live carries on ----
+  await page.click('#btnLive');
+  await page.waitForFunction(() => /%/.test(document.getElementById('vFork').textContent));
+  await page.click('#btnStatus');
+  await page.waitForTimeout(700);
+  raw = await text(page, '#log');
+  assert.doesNotMatch(raw, /codes CH0|pin mV|unknown command/);
+  await page.waitForFunction(() => window.__logger.log.commands.filter((c) => c.startsWith('live')).length >= 2, null, { timeout: 8000 });
+
+  // ---- 4. download run 2 (live is stopped first), decode, draw, read a value, save both files ----
+  await page.locator('#runList button[aria-label="Download run 2"]').click();
+  await page.waitForSelector('#runCard:not([hidden])', { timeout: 30000 });
+  assert.equal(await text(page, '#rvTitle'), 'RUN0002'); assert.equal(await text(page, '#rvLen'), '20.0 s');
+  assert.match(await text(page, '#rvFacts'), /Started 2026-12-20 15:44:48 UTC[\s\S]*19,994 samples at 1,000 per second[\s\S]*Fork 0\.0 to 98\.0 %/);
+  assert.match(await text(page, '#rvWarn'), /Not calibrated/);
+  assert.match(await text(page, '#log'), /--- got RUN0002\.ATL: 195072 bytes in [\d.]+ s \([\d.]+ [KM]B\/s\), 0 retries, 1 request\(s\) ---/);
+  assert.equal(await text(page, '#runList button[aria-label="View run 2"]'), 'VIEW');
+  await page.waitForTimeout(600);
+  // the trace is really drawn: both series colours are on the canvas
+  const px = await page.evaluate(() => {
+    const cv = document.getElementById('trace'), d = cv.getContext('2d').getImageData(0, 0, cv.width, cv.height).data;
+    let rust = 0, ash = 0;
+    for (let i = 0; i < d.length; i += 4) { if (d[i] > 150 && d[i + 1] > 60 && d[i + 1] < 120 && d[i + 2] < 80) rust++; if (d[i] > 180 && d[i + 1] > 180 && d[i + 2] > 180) ash++; }
+    return { rust, ash, w: cv.width, h: cv.height };
+  });
+  assert.ok(px.rust > 500 && px.ash > 300, JSON.stringify(px));
+  const box = await page.locator('#trace').boundingBox();
+  await page.touchscreen.tap(box.x + box.width * 0.5, box.y + box.height * 0.5);
+  assert.match(await text(page, '#readout'), /^\d+\.\d{3} s · FORK [\d.]+ % · SHOCK [\d.]+ %/);
+  await shot(page, '4-run-view');
+  let [dl] = await Promise.all([page.waitForEvent('download'), page.click('#btnAtl')]);
+  assert.equal(dl.suggestedFilename(), 'RUN0002_2026-12-20_1544Z.ATL');
+  assert.ok(readFileSync(await dl.path()).equals(fixture), 'the saved .ATL is byte for byte the file on the card');
+  [dl] = await Promise.all([page.waitForEvent('download'), page.click('#btnCsv')]);
+  assert.equal(dl.suggestedFilename(), 'RUN0002_2026-12-20_1544Z.csv');
+  const csv = readFileSync(await dl.path(), 'utf8').split('\n');
+  assert.equal(csv[0], 'time_s,fork_mm,shock_mm,speed_mph,lat,lon'); assert.equal(csv.length, 19994 + 2);
+  assert.equal(csv[1], '0.000,4.155,16.278,,,');
+
+  // ---- 5. a file from the phone's storage opens the same view; a file that is not a log says so ----
+  await page.setInputFiles('#fileIn', { name: 'RUN0002_2026-12-20_1544Z.ATL', mimeType: 'application/octet-stream', buffer: fixture.subarray(0, 100000) });
+  await page.waitForFunction(() => /cut short/.test(document.getElementById('rvWarn').textContent));
+  await page.setInputFiles('#fileIn', { name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('hello'.repeat(100)) });
+  await page.waitForFunction(() => /did not decode: not an ATL log/.test(document.getElementById('runNote').textContent));
+
+  // ---- 6. disconnect puts everything back ----
+  await page.click('#btnConnect');
+  await page.waitForFunction(() => document.getElementById('state').textContent === 'Disconnected');
+  assert.equal(await page.isDisabled('#btnStart'), true); assert.equal(await text(page, '#btnConnect'), 'CONNECT LOGGER');
+  assert.deepEqual(outside, [], 'the page asked for nothing outside its own folder');
+  await ctx.close();
+}
+
+// ---- 7. a link that loses lines: the download still ends with the exact file, and says how many retries it took ----
+{
+  const { page, ctx } = await open({ dropLine: 0.06, cutLine: 0.04, seed: 11 });
+  await page.click('#btnConnect');
+  await page.waitForFunction(() => document.querySelectorAll('#runList .runrow').length === 2);
+  await page.locator('#runList button[aria-label="Download run 2"]').click();
+  await page.waitForSelector('#runCard:not([hidden])', { timeout: 60000 });
+  const m = /--- got RUN0002\.ATL: 195072 bytes in [\d.]+ s \([^)]*\), (\d+) retries, (\d+) request/.exec(await text(page, '#log'));
+  assert.ok(m && +m[1] > 0, 'retries were needed and reported');
+  assert.match(await text(page, '#rvFacts'), /19,994 samples/);
+  // ---- 8. cancel part way: the logger's stream is stopped and the page is usable again ----
+  await page.evaluate(() => { window.__logger.log.aborts = 0; });
+  await page.locator('#runList button[aria-label="Download run 1"]').click();
+  await page.waitForSelector('#dlBox:not([hidden])');
+  await page.click('#btnCancel');
+  await page.waitForFunction(() => /cancelled/.test(document.getElementById('runNote').textContent));
+  assert.equal(await page.isHidden('#dlBox'), true); assert.equal(await page.isDisabled('#btnStatus'), false);
+  assert.equal(await page.evaluate(() => window.__logger.lineBuffer()), '');
+  await ctx.close();
+}
+
+// ---- 9. the logger refuses to start: the reason is shown, Start is usable again ----
+{
+  const { page, ctx } = await open({ startRefusal: 'no card' });
+  await page.click('#btnConnect');
+  await page.waitForFunction(() => document.querySelectorAll('#runList .runrow').length === 2);
+  await page.click('#btnStart');
+  await page.waitForFunction(() => /refused to start: no card/.test(document.getElementById('cmdNote').textContent));
+  assert.equal(await page.isDisabled('#btnStart'), false);
+  await shot(page, '5-refused');
+  await ctx.close();
+}
+
+await browser.close(); server.close();
+assert.deepEqual(errors, [], 'no page errors');
+console.log('page test passed');

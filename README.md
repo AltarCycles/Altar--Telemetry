@@ -6,32 +6,53 @@ A phone web app for the Altar suspension logger: plug the logger into the phone 
 
 | Step | What | State |
 |---|---|---|
-| 1 | Link test: can a phone browser talk to the logger over USB? | Built, not yet tried on a phone |
-| 2 | Download a run over the cable and decode it on the phone | Not started |
-| 3 | Traces, histograms and GPS track, laid out for a phone | Not started |
-| 4 | Install to the home screen, works offline | Not started |
-
-Step 1 decides whether the rest is worth building, so it comes first.
+| 1 | Link test: can a phone browser talk to the logger over USB? | Works. Proven on an Android 10 phone, Chrome 159, over WebUSB (23 Dec 2026) |
+| 2 | Download a run over the cable and decode it on the phone | Built (build 3). Passes its tests against a stand-in logger; not yet tried on the phone |
+| 3 | Traces, histograms and GPS track, laid out for a phone | Not started (build 3 shows one fork and shock trace) |
+| 4 | Install to the home screen, works offline, keeps runs on the phone | Not started |
 
 ## Layout
 
-- `docs/` is the site. Host this folder as the web root (GitHub Pages: branch `main`, folder `/docs`).
-- `docs/index.html` is the step 1 link test. One file, no network requests, no build step.
-- `tests/` are plain Node tests: `node tests/link.test.mjs`.
+- `docs/` is the site. Host this folder as the web root (GitHub Pages: branch `main`, folder `/docs`). No build step, nothing loaded from another site.
+  - `index.html`: the page, the USB link (Web Serial and WebUSB) and the screen logic.
+  - `atl.js`: the `.ATL` log decoder. A line-for-line port of the firmware repo's `tools/atl_decode.py`.
+  - `getrun.js`: the run list and the download over the logger's console.
+- `tests/`: plain Node tests, no dependencies. Run all three before every push:
+  `node tests/link.test.mjs && node tests/atl.test.mjs && node tests/getrun.test.mjs`
+  - `atl.test.mjs` compares the decoder's CSV with the Python decoder's for the same file (every 50th row in full, the whole file by SHA-256).
+  - `getrun.test.mjs` downloads through `fake-logger.mjs`, a stand-in for the logger's console that drops and cuts lines.
+  - `page.e2e.mjs` (needs Playwright and Chrome) drives the real page at phone size against a made-up USB device.
+  - `fixtures/RUN0002-bench.ATL` is a 20 s bench recording from the prototype with its GPS position replaced by a made-up one. Never commit a real run: it carries where it was recorded.
 
 ## How the link works
 
 The logger (SparkFun Thing Plus RP2350, firmware 0.3.1 or newer) shows up as a USB serial device, vendor ID `2E8A`.
-The page uses Web Serial where the browser has it (Chrome and Edge on a computer) and falls back to WebUSB, driving the
-CDC-ACM interface by hand (Chrome on Android). It must be served over https. iPhone browsers have neither API.
+On a computer the page uses Web Serial (Chrome, Edge). On Android it uses WebUSB and drives the CDC-ACM interface by hand,
+because Chrome's Web Serial on Android only lists Bluetooth ports. It must be served over https. iPhone browsers have neither API.
 
 Console rules the page depends on:
-- Commands end with a carriage return only. A line feed after it stops `live`.
+- Commands end with a carriage return only. A line feed after it counts as a second key press and stops `live`.
+- Every command is sent with a carriage return in front: it stops `live` if that is printing, and does nothing otherwise.
 - The logger prints only while DTR is set.
 - `live <n>` prints a block twice a second; any key stops it.
+- `ls` lists the card with no end marker: the page reads until the console goes quiet.
+- `get <run> [offset] [count]` sends a file as text: `ATLGET name size first end`, then one `D offset length crc16 base64` line per
+  1,536 bytes, then `ATLEND offset`. The logger drops console output when the host stops reading for 5 ms, so lines can go missing.
+  `getrun.js` accepts only the next expected byte range with a good CRC-16, asks again from the last good byte for anything else,
+  and asks for smaller pieces when lines keep going missing (32 chunks, then 8, 2, 1 per request).
+  To stop a download it sends `x` then delete: the `x` stops a running download, and if none is running the delete takes it back out
+  of the logger's line buffer.
+- The logger refuses `get` while recording, and refuses `start` during a download.
+
+## What the app shows
+
+Uncalibrated logs (the logger's default) read 0 to 100: the percentage of each pot's electrical range, not millimetres.
+Calibrate on the logger (`cal capture fork zero|full`, `cal set fork_stroke_mm N`, `cal save`) to get millimetres in later runs.
+Save CSV writes the six columns the analysis workspace imports (`time_s,fork_mm,shock_mm,speed_mph,lat,lon`); Save .ATL keeps the whole recording.
+Runs are held in memory only in this build: reload the page and they are gone unless saved.
 
 ## Rules for this repo
 
-- No secrets, keys or customer data, ever.
+- No secrets, keys or customer data, ever. A real run file is customer data (GPS position).
 - If the repo is public, keep the draft tuning rules (the workspace's Suggestions tab) out until they are signed off.
 - The firmware, PCB and case sources live elsewhere (the Nov 17 2026 package and the Claude Project "Altar Suspension Service").

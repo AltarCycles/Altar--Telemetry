@@ -8,7 +8,7 @@ const html = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url))
 const src = /<script>([\s\S]*?)<\/script>/.exec(html)[1];
 const mod = { exports: {} };
 new Function('module', src)(mod);
-const { Parse } = mod.exports;
+const { Parse, envelope, seriesRange } = mod.exports;
 
 // lines copied from the prototype's console, firmware 0.3.1, 20 and 23 Dec 2026
 assert.deepEqual(Parse.codes('> codes CH0 fork 3451 CH1 shock 10694 CH2 brF 253 CH3 brR 136 | CH4 11406 CH5 11377 CH6 11325 CH7 11345'),
@@ -30,4 +30,24 @@ assert.deepEqual(sp('state     : rea'), []);
 assert.deepEqual(sp('dy\r\nuptime    : 10 s\r\n> '), ['state     : ready', 'uptime    : 10 s']);
 assert.deepEqual(sp('codes CH0 fork 1 CH1 shock 2 CH2 brF 3 CH3 brR 4\r\n'), ['codes CH0 fork 1 CH1 shock 2 CH2 brF 3 CH3 brR 4']);
 assert.deepEqual(sp('a\nb\rc'), ['a', 'b']);
+
+// recording state, from every line that tells it
+assert.deepEqual(Parse.rec('recording run 4'), { on: true, run: 4, fresh: true });
+assert.deepEqual(Parse.rec('run       : recording run 4'), { on: true, run: 4, fresh: false });
+assert.deepEqual(Parse.rec('run       : idle, last run 3'), { on: false, run: 3, fresh: false });
+assert.deepEqual(Parse.rec('run 4 closed (console) in 7 ms'), { on: false, run: 4, fresh: true });
+assert.deepEqual(Parse.rec('not recording'), { on: false, run: null, fresh: false });
+assert.deepEqual(Parse.rec('refused: already recording'), { on: true, run: null, fresh: false });
+assert.equal(Parse.rec('state     : recording'), null);
+assert.equal(Parse.refused('refused: no card'), 'no card'); assert.equal(Parse.refused('start refused: low battery'), 'low battery'); assert.equal(Parse.refused('recording run 4'), null);
+assert.equal(Parse.clock(0), '0:00'); assert.equal(Parse.clock(75.9), '1:15'); assert.equal(Parse.clock(600), '10:00');
+assert.equal(Parse.kb(900), '900 B'); assert.equal(Parse.kb(58368), '57 KB'); assert.equal(Parse.kb(1536), '1.5 KB'); assert.equal(Parse.kb(5800000), '5.5 MB');
+assert.equal(Parse.saveName('RUN0005.ATL', '2026-12-23 23:41:10'), 'RUN0005_2026-12-23_2341Z'); assert.equal(Parse.saveName('RUN0005.ATL', null), 'RUN0005');
+
+// the trace envelope keeps a one-sample spike and leaves gaps as gaps
+const v = new Float32Array(1000).fill(10); v[500] = 99; v[10] = NaN;
+const e = envelope(v, 1000, 100);
+assert.equal(e.hi[50], 99); assert.equal(e.lo[50], 10); assert.equal(e.hi[49], 10);
+assert.ok(Number.isNaN(envelope(new Float32Array(10).fill(NaN), 10, 5).lo[0]));
+assert.deepEqual(seriesRange(v, 1000), { lo: 10, hi: 99 }); assert.equal(seriesRange(new Float32Array(3).fill(NaN), 3), null);
 console.log('link tests passed');
