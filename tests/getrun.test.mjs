@@ -96,4 +96,14 @@ await assert.rejects(get(fakeLogger({ 3: file }), 9), /cannot open/);
   assert.deepEqual(await GetRun.list(fakeLogger({}), t), []);
   await assert.rejects(GetRun.list(fakeLogger({}, { noCard: true }), t), /no memory card/);
 }
+// 9. a file the caller already holds is recognised from its first chunk: the stream is stopped, nothing more is fetched
+{
+  const io = fakeLogger({ 2: whole });
+  let asked = 0;
+  const r = await get(io, 2, { match: async (name, size, first) => { asked++; assert.equal(name, 'RUN0002.ATL'); assert.equal(size, whole.length); assert.equal(first.length, 1536); return whole; } });
+  assert.equal(r.reused, true); assert.ok(same(r.bytes, whole)); assert.equal(asked, 1); assert.equal(io.log.aborts, 1); assert.equal(io.lineBuffer(), '');
+  const other = whole.slice(); other[2000] ^= 1;      // same name and size, different file: not ours, so the whole file comes down
+  const r2 = await get(fakeLogger({ 2: whole }), 2, { match: async (n, sz, first) => (first.every((v, i) => v === other[i]) && false) || null });
+  assert.equal(r2.reused, undefined); assert.ok(same(r2.bytes, whole));
+}
 console.log('getrun tests passed');

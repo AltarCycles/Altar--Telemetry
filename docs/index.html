@@ -4,11 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#111111">
-<link rel="icon" href="data:,">
+<link rel="icon" href="icon-192.png">
+<link rel="manifest" href="manifest.webmanifest">
 <title>Altar Telemetry</title>
 <style>
-/* The field app. Step 1 proved a phone browser can talk to the logger over the USB cable; step 2 pulls a run off it and decodes it here.
-   No fonts or scripts are loaded from another site: everything is in this folder (index.html, atl.js, getrun.js). */
+/* The field app: talks to the logger over the USB cable, pulls runs off it, keeps them on the phone and shows them, with or without signal.
+   Nothing is loaded from another site: everything is in this folder, and sw.js keeps an offline copy of it. */
 *{box-sizing:border-box}
 html,body{margin:0}
 body{background:#111111;color:#CCCCCC;font:15px/1.5 ui-monospace,'Space Mono',Menlo,Consolas,monospace;min-height:100vh;
@@ -48,6 +49,8 @@ button.small{min-height:44px;flex:0 0 auto;padding:0 14px}
 .runrow{display:flex;align-items:center;justify-content:space-between;gap:10px;border-top:1px solid #2A2A2A;padding:8px 0}
 .runrow:first-child{border-top:0}
 .runrow .nm{font-weight:700}
+.runrow .btns{display:flex;gap:8px;flex:0 0 auto}
+.runrow .sub2{font-size:12px;color:#999}
 .prog{height:14px;border:1px solid #3A3A3A;border-radius:6px;overflow:hidden;background:#1A1A1A}
 .prog>i{display:block;height:100%;width:0;background:#B85C2A}
 canvas{display:block;width:100%;height:230px;touch-action:pan-y;border:1px solid #2A2A2A;border-radius:8px;background:#0B0B0B}
@@ -60,7 +63,7 @@ canvas{display:block;width:100%;height:230px;touch-action:pan-y;border:1px solid
 </head>
 <body>
 <h1>Altar Telemetry</h1>
-<div class="sub">Field app &middot; step 2 &middot; build 3</div>
+<div class="sub">Field app &middot; build <span id="buildNo">4</span></div>
 <div class="rule"></div>
 
 <div class="earth" id="envBox"></div>
@@ -89,7 +92,13 @@ canvas{display:block;width:100%;height:230px;touch-action:pan-y;border:1px solid
     <div class="prog" role="progressbar" aria-label="Download progress" aria-valuemin="0" aria-valuemax="100" id="dlProg"><i id="dlBar"></i></div>
   </div>
   <div class="note" id="runNote" role="status" aria-live="polite" hidden></div>
-  <div class="row"><button id="btnOpen" class="small" type="button" style="flex:1 1 100%">Open a .ATL file saved on this phone</button></div>
+</div>
+
+<div class="card">
+  <div class="barhead"><span class="lab">On this phone</span><span class="hint" id="savedSum"></span></div>
+  <div id="savedList"><div class="hint">Runs you download are kept here, and stay after you close the app.</div></div>
+  <div class="note" id="savedNote" role="status" aria-live="polite" hidden></div>
+  <div class="row"><button id="btnOpen" class="small" type="button" style="flex:1 1 100%">Open a .ATL file</button></div>
   <input type="file" id="fileIn" hidden>
 </div>
 
@@ -104,7 +113,7 @@ canvas{display:block;width:100%;height:230px;touch-action:pan-y;border:1px solid
     <button id="btnCsv" type="button">Save CSV</button>
     <button id="btnAtl" type="button">Save .ATL</button>
   </div>
-  <div class="hint">CSV is the six columns the analysis workspace imports (time, fork, shock, speed, lat, lon). The .ATL file is the complete recording.</div>
+  <div class="hint">Save puts a copy in the phone's Downloads, to send on. CSV is the six columns the analysis workspace imports; the .ATL file is the complete recording.</div>
 </div>
 
 <div class="card">
@@ -134,8 +143,19 @@ canvas{display:block;width:100%;height:230px;touch-action:pan-y;border:1px solid
   <pre id="log" aria-label="Console output"></pre>
 </div>
 
+<div class="card">
+  <div class="lab">App</div>
+  <div id="appState" role="status" aria-live="polite">Checking the offline copy…</div>
+  <div class="note" id="appNote" role="status" aria-live="polite" hidden></div>
+  <div class="row">
+    <button id="btnInstall" class="small" type="button" hidden style="flex:1 1 100%">Install on this phone</button>
+    <button id="btnUpdate" class="small" type="button" hidden style="flex:1 1 100%">Check for a newer build</button>
+  </div>
+</div>
+
 <script src="atl.js"></script>
 <script src="getrun.js"></script>
+<script src="store.js"></script>
 <script>
 'use strict';
 // ---------- pure helpers (tested in tests/link.test.mjs) ----------
@@ -282,6 +302,7 @@ function UsbLink() {
 }
 
 // ---------- page ----------
+const BUILD = 4;                // the same number as in sw.js and the page header (tests/link.test.mjs checks all three)
 if (typeof document !== 'undefined') (function () {
   const $ = function (id) { return document.getElementById(id); };
   const logEl = $('log'), stateEl = $('state');
@@ -290,6 +311,7 @@ if (typeof document !== 'undefined') (function () {
   let busy = null;                // 'list' | 'download' | null
   let rec = { known: false, on: false, run: null, since: 0 }, recTimer = null, startPending = 0;
   let runs = [], have = {}, shown = null, dlAbort = null, cursorX = null;
+  let saved = [], updateReady = false, swReg = null, installEvt = null;
 
   const hasSerial = 'serial' in navigator, hasUsb = 'usb' in navigator;
   // Chrome on Android has Web Serial, but only for Bluetooth ports: a cabled logger never shows up in its picker
@@ -397,7 +419,9 @@ if (typeof document !== 'undefined') (function () {
     rec = { known: false, on: false, run: null, since: 0 }; startPending = 0;
     setState(err ? 'Connection lost: ' + err.message : 'Disconnected');
     $('dlBox').hidden = true;
+    runs = []; have = {};
     renderRuns(); refresh();
+    applyUpdate();
   }
   async function connect() {
     if (link) { await stopLive(); const l = link; link = null; try { await l.close(); } catch (e) {} dropped(null); return; }
@@ -427,7 +451,7 @@ if (typeof document !== 'undefined') (function () {
   function renderRuns() {
     const box = $('runList');
     box.textContent = '';
-    if (!link && !runs.length) { box.innerHTML = '<div class="hint">Connect the logger to see its runs.</div>'; return; }
+    if (!link) { box.innerHTML = '<div class="hint">Connect the logger to see its runs.</div>'; return; }
     if (!runs.length) { box.innerHTML = '<div class="hint">No runs on the card.</div>'; return; }
     runs.forEach(function (r) {
       const row = document.createElement('div'); row.className = 'runrow';
@@ -465,6 +489,7 @@ if (typeof document !== 'undefined') (function () {
     try {
       const res = await GetRun.download(io, r.run, {
         signal: dlAbort.signal,
+        match: function (name, size, first) { return RunStore.match(name, size, first); },
         onProgress: function (p) {
           const now = Date.now();
           if (now - lastPaint < 150 && p.got < p.size) return;
@@ -474,9 +499,11 @@ if (typeof document !== 'undefined') (function () {
           $('dlText').textContent = 'Run ' + r.run + ' · ' + Parse.kb(p.got) + ' of ' + Parse.kb(p.size) + (p.restarts ? ' · ' + p.restarts + ' retr' + (p.restarts === 1 ? 'y' : 'ies') : '');
         }
       });
-      log('--- got ' + res.name + ': ' + res.bytes.length + ' bytes in ' + (res.ms / 1000).toFixed(1) + ' s (' + Parse.kb(Math.round(res.bytes.length / Math.max(res.ms, 1) * 1000)) + '/s), ' + res.restarts + ' retries, ' + res.requests + ' request(s) ---');
+      if (res.reused) log('--- ' + res.name + ' is already on this phone: nothing to download ---');
+      else log('--- got ' + res.name + ': ' + res.bytes.length + ' bytes in ' + (res.ms / 1000).toFixed(1) + ' s (' + Parse.kb(Math.round(res.bytes.length / Math.max(res.ms, 1) * 1000)) + '/s), ' + res.restarts + ' retries, ' + res.requests + ' request(s) ---');
       have[res.name + ':' + res.bytes.length] = res.bytes;
-      showRun(res.bytes, res.name);
+      const info = showRun(res.bytes, res.name);
+      if (info && !res.reused) await keep(res.bytes, res.name, info, 'logger');
     } catch (e) {
       note('runNote', e.message);
       log('! download run ' + r.run + ': ' + e.message);
@@ -493,7 +520,7 @@ if (typeof document !== 'undefined') (function () {
   function showRun(bytes, name) {
     let logd, info, cols;
     try { logd = ATL.decode(bytes); info = ATL.info(logd); cols = ATL.columns(logd, 1); }
-    catch (e) { note('runNote', name + ' did not decode: ' + e.message); log('! decode ' + name + ': ' + e.message); return; }
+    catch (e) { note('runNote', name + ' did not decode: ' + e.message); log('! decode ' + name + ': ' + e.message); return null; }
     shown = { bytes: bytes, name: name, log: logd, info: info, cols: cols };
     cursorX = null;
     const n = function (x) { return x.toLocaleString('en-US'); };
@@ -521,7 +548,86 @@ if (typeof document !== 'undefined') (function () {
     $('readout').textContent = 'Drag across the trace to read values.'; $('readout').className = 'hint';
     draw();
     $('runCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    return info;
   }
+
+  // ----- runs kept on this phone -----
+  function when(m) {
+    const d = new Date(m.startUtc ? m.startUtc.replace(' ', 'T') + 'Z' : m.savedAt);
+    return (m.startUtc ? '' : 'saved ') + d.toLocaleString(undefined, { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+  }
+  function renderSaved() {
+    const box = $('savedList'); box.textContent = '';
+    $('savedSum').textContent = saved.length ? saved.length + ' run' + (saved.length === 1 ? '' : 's') + ' · ' + Parse.kb(saved.reduce(function (a, m) { return a + m.size; }, 0)) : '';
+    if (!saved.length) { box.innerHTML = '<div class="hint">Runs you download are kept here, and stay after you close the app.</div>'; return; }
+    saved.forEach(function (m) {
+      const row = document.createElement('div'); row.className = 'runrow';
+      const left = document.createElement('div');
+      const nm = document.createElement('div'); nm.className = 'nm'; nm.textContent = m.name.replace(/\.ATL$/i, '') + ' · ' + m.seconds.toFixed(1) + ' s';
+      const sub = document.createElement('div'); sub.className = 'sub2'; sub.textContent = when(m) + ' · ' + Parse.kb(m.size) + (m.cleanEnd ? '' : ' · cut short');
+      left.appendChild(nm); left.appendChild(sub);
+      const btns = document.createElement('div'); btns.className = 'btns';
+      const v = document.createElement('button'); v.type = 'button'; v.className = 'small'; v.textContent = 'View';
+      v.setAttribute('aria-label', 'View saved ' + m.name);
+      v.addEventListener('click', async function () {
+        note('savedNote', '');
+        try { const b = await RunStore.load(m.id); if (b) showRun(b, m.name); else note('savedNote', 'That run is no longer in storage.'); }
+        catch (e) { note('savedNote', e.message); }
+      });
+      const del = document.createElement('button'); del.type = 'button'; del.className = 'small'; del.textContent = 'Delete';
+      del.setAttribute('aria-label', 'Delete saved ' + m.name);
+      let armed = 0;
+      del.addEventListener('click', async function () {
+        if (!armed) {                                              // two taps, so a slip of the thumb does not lose a run
+          del.textContent = 'Sure?'; del.classList.add('stop');
+          armed = setTimeout(function () { armed = 0; del.textContent = 'Delete'; del.classList.remove('stop'); }, 3000);
+          return;
+        }
+        clearTimeout(armed);
+        try { await RunStore.remove(m.id); } catch (e) { note('savedNote', e.message); }
+        loadSaved();
+      });
+      btns.appendChild(v); btns.appendChild(del);
+      row.appendChild(left); row.appendChild(btns); box.appendChild(row);
+    });
+  }
+  async function loadSaved() {
+    try { saved = await RunStore.list(); } catch (e) { saved = []; note('savedNote', 'Runs cannot be kept on this phone: ' + e.message); }
+    renderSaved();
+  }
+  async function keep(bytes, name, info, source) {
+    try { await RunStore.save({ name: name, bytes: bytes, info: info, source: source }); note('savedNote', ''); }
+    catch (e) { note('savedNote', 'This run was NOT saved on the phone (' + e.message + '). Use Save .ATL to keep it.'); log('! store: ' + e.message); }
+    await loadSaved();
+  }
+
+  // ----- the offline copy, updates, install -----
+  function applyUpdate() {
+    if (!updateReady) return;
+    if (link || busy) { note('appNote', 'A newer build is ready. It loads when you disconnect the logger.'); return; }
+    location.reload();
+  }
+  function appState(t) { $('appState').textContent = t; }
+  if ('serviceWorker' in navigator && window.isSecureContext) {
+    const sw = navigator.serviceWorker, had = !!sw.controller;
+    sw.register('sw.js').then(function (reg) { swReg = reg; $('btnUpdate').hidden = false; }).catch(function (e) { appState('No offline copy: ' + e.message); });
+    sw.ready.then(function () { appState('Build ' + BUILD + ' is stored on this phone: the app opens with no signal.'); });
+    // A new build took over. The first install also lands here, but then this page is already that build.
+    sw.addEventListener('controllerchange', function () { if (had) { updateReady = true; applyUpdate(); } });
+    $('btnUpdate').addEventListener('click', async function () {
+      note('appNote', 'Checking…');
+      try {
+        if (!navigator.onLine) throw new Error('offline');
+        await Promise.race([swReg.update(), new Promise(function (_, rej) { setTimeout(function () { rej(new Error('timeout')); }, 10000); })]);
+        note('appNote', (swReg.installing || swReg.waiting) ? 'Found a newer build. Loading it…' : 'This is the newest build.');
+      } catch (e) { note('appNote', 'Could not check (no signal?).'); }
+    });
+  } else appState('This browser keeps no offline copy: the app needs signal to open.');
+  window.addEventListener('beforeinstallprompt', function (ev) { ev.preventDefault(); installEvt = ev; $('btnInstall').hidden = false; });
+  window.addEventListener('appinstalled', function () { installEvt = null; $('btnInstall').hidden = true; note('appNote', 'Installed. Open it from the home screen.'); });
+  $('btnInstall').addEventListener('click', async function () { if (installEvt) { const e = installEvt; installEvt = null; $('btnInstall').hidden = true; try { await e.prompt(); } catch (x) {} } });
+  RunStore.persist();
+  loadSaved();
   function draw() {
     if (!shown) return;
     const cv = $('trace'), dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight;
@@ -588,9 +694,10 @@ if (typeof document !== 'undefined') (function () {
   $('fileIn').addEventListener('change', async function () {
     const f = this.files && this.files[0]; this.value = '';
     if (!f) return;
-    note('runNote', '');
-    const m = /RUN\d{4}/i.exec(f.name);
-    showRun(new Uint8Array(await f.arrayBuffer()), m ? m[0].toUpperCase() + '.ATL' : f.name);
+    note('runNote', ''); note('savedNote', '');
+    const m = /RUN\d{4}/i.exec(f.name), name = m ? m[0].toUpperCase() + '.ATL' : f.name, bytes = new Uint8Array(await f.arrayBuffer());
+    const info = showRun(bytes, name);
+    if (info) await keep(bytes, name, info, 'file');
   });
 
   // ----- logger buttons -----

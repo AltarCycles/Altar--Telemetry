@@ -10,6 +10,14 @@ const mod = { exports: {} };
 new Function('module', src)(mod);
 const { Parse, envelope, seriesRange } = mod.exports;
 
+// one build number in three places: the page header, the page script, the offline copy's cache name
+const swSrc = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'docs', 'sw.js'), 'utf8');
+const b1 = /id="buildNo">(\d+)</.exec(html)[1], b2 = /const BUILD = (\d+);/.exec(src)[1], b3 = /const BUILD = (\d+);/.exec(swSrc)[1];
+assert.ok(b1 === b2 && b2 === b3, `build numbers differ: header ${b1}, page ${b2}, sw.js ${b3}`);
+// every file the page loads is in the offline list
+const files = /const FILES = \[([^\]]*)\]/.exec(swSrc)[1];
+for (const m of html.matchAll(/(?:src|href)="([^"#:]+)"/g)) assert.ok(files.includes("'" + m[1] + "'"), m[1] + ' is not in sw.js FILES');
+
 // lines copied from the prototype's console, firmware 0.3.1, 20 and 23 Dec 2026
 assert.deepEqual(Parse.codes('> codes CH0 fork 3451 CH1 shock 10694 CH2 brF 253 CH3 brR 136 | CH4 11406 CH5 11377 CH6 11325 CH7 11345'),
   { fork: 3451, shock: 10694, brakeF: 253, brakeR: 136 });

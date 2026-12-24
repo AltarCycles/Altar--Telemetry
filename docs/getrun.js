@@ -9,7 +9,8 @@
  * byte for anything else. When lines keep going missing it asks for smaller pieces at a time (down to one chunk per request).
  *
  *   io = { write(string) -> Promise, setLineHandler(fn or null) }      lines arrive without their line ending or "> " prompt
- *   GetRun.download(io, runNumber, { onProgress, signal, crc16 }) -> Promise<{ name, bytes: Uint8Array, restarts, requests, ms }>
+ *   GetRun.download(io, runNumber, { onProgress, signal, crc16, match }) -> Promise<{ name, bytes: Uint8Array, restarts, requests, ms, reused? }>
+ *     match(name, size, firstBytes) -> Uint8Array or null: a copy the caller already holds; when given, the download stops there and returns it
  *   GetRun.list(io) -> Promise<[{ name, run, size }]>
  */
 (function (root) {
@@ -82,6 +83,7 @@ async function download(io, run, opts) {
   const q = lineQueue(io);
   let name = null, size = null, buf = null, got = 0, restarts = 0, requests = 0, stall = 0, readErrors = 0;
   let window = Infinity;          // chunks per request; shrinks when lines go missing
+  let asked = false;
 
   const cancelled = function () { return signal && signal.aborted; };
   // stop whatever the logger is sending and let stale lines drain
@@ -138,6 +140,13 @@ async function download(io, run, opts) {
           if (bytes.length !== p.len || p.len === 0 || got + p.len > size || crc16(bytes, 0, bytes.length) !== p.crc) { fault = 'damaged line'; break; }
           buf.set(bytes, got); got += p.len;
           onProgress({ name: name, size: size, got: got, restarts: restarts });
+          if (opts.match && !asked && (got >= CHUNK || got >= size)) {
+            // The first chunk holds the file header (run number, start time, CRC): enough to tell whether the caller already has this file.
+            asked = true;
+            let known = null;
+            try { known = await opts.match(name, size, buf.subarray(0, got)); } catch (e) {}
+            if (known && known.length === size) { await quiet(); return { name: name, bytes: known, restarts: restarts, requests: requests, ms: Date.now() - t0, reused: true }; }
+          }
           if (got >= segEnd) { await q.next(T.endMs); break; }      // every byte asked for is in: the ATLEND line is a formality, lost or not
         } else if (p.kind === 'end') {
           if (p.off !== got) fault = 'missing lines';

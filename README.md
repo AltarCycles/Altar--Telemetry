@@ -7,9 +7,9 @@ A phone web app for the Altar suspension logger: plug the logger into the phone 
 | Step | What | State |
 |---|---|---|
 | 1 | Link test: can a phone browser talk to the logger over USB? | Works. Proven on an Android 10 phone, Chrome 159, over WebUSB (23 Dec 2026) |
-| 2 | Download a run over the cable and decode it on the phone | Built (build 3). Passes its tests against a stand-in logger; not yet tried on the phone |
-| 3 | Traces, histograms and GPS track, laid out for a phone | Not started (build 3 shows one fork and shock trace) |
-| 4 | Install to the home screen, works offline, keeps runs on the phone | Not started |
+| 2 | Download a run over the cable and decode it on the phone | Works on the phone (build 3, 23 Dec 2026) |
+| 4 | Install to the home screen, works offline, keeps runs on the phone | Built (build 4). Passes the page test, including no signal and a build update; not yet tried on the phone |
+| 3 | Traces, histograms and GPS track, laid out for a phone | Next (the app shows one fork and shock trace today) |
 
 ## Layout
 
@@ -17,6 +17,8 @@ A phone web app for the Altar suspension logger: plug the logger into the phone 
   - `index.html`: the page, the USB link (Web Serial and WebUSB) and the screen logic.
   - `atl.js`: the `.ATL` log decoder. A line-for-line port of the firmware repo's `tools/atl_decode.py`.
   - `getrun.js`: the run list and the download over the logger's console.
+  - `store.js`: runs kept on the phone (IndexedDB), keyed by name, size and CRC-32 of the file.
+  - `sw.js`, `manifest.webmanifest`, `icon-*.png`: the offline copy and the home-screen install.
 - `tests/`: plain Node tests, no dependencies. Run all three before every push:
   `node tests/link.test.mjs && node tests/atl.test.mjs && node tests/getrun.test.mjs`
   - `atl.test.mjs` compares the decoder's CSV with the Python decoder's for the same file (every 50th row in full, the whole file by SHA-256).
@@ -49,7 +51,18 @@ Console rules the page depends on:
 Uncalibrated logs (the logger's default) read 0 to 100: the percentage of each pot's electrical range, not millimetres.
 Calibrate on the logger (`cal capture fork zero|full`, `cal set fork_stroke_mm N`, `cal save`) to get millimetres in later runs.
 Save CSV writes the six columns the analysis workspace imports (`time_s,fork_mm,shock_mm,speed_mph,lat,lon`); Save .ATL keeps the whole recording.
-Runs are held in memory only in this build: reload the page and they are gone unless saved.
+Every run downloaded or opened is kept on the phone and listed under "On this phone" until deleted there. A run already on the phone
+is recognised from its first 1,536 bytes when you tap Get, and is not fetched again.
+
+## Releasing a build
+
+1. Raise the build number in three places to the same value: `const BUILD` in `docs/sw.js`, `const BUILD` in `docs/index.html`, and the
+   `buildNo` span in the page header. `tests/link.test.mjs` fails if they differ, or if a file the page loads is missing from `FILES` in `sw.js`.
+2. Run the tests, push to `main`. GitHub Pages rebuilds in about a minute.
+3. Phones pick it up on their next visit with signal: the browser re-reads `sw.js`, stores the whole new build, and the page reloads into it
+   by itself (after the logger is disconnected, never during a session). The App card has a "Check for a newer build" button.
+
+A phone that never gets signal keeps running the build it has. Stored runs are not touched by an update.
 
 ## Rules for this repo
 

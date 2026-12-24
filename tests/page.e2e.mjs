@@ -16,11 +16,15 @@ const shots = process.argv[2]; if (shots) mkdirSync(shots, { recursive: true });
 const fixture = readFileSync(path.join(here, 'fixtures', 'RUN0002-bench.ATL'));
 const fakeSrc = readFileSync(path.join(here, 'fake-logger.mjs'), 'utf8').replace('export function', 'function') + '\nwindow.fakeLogger = fakeLogger;';
 
-const types = { '.html': 'text/html', '.js': 'text/javascript' };
+const types = { '.html': 'text/html', '.js': 'text/javascript', '.webmanifest': 'application/manifest+json', '.png': 'image/png' };
+let serveBuild = null;       // when set, the server hands out the site as if that build had been published
 const server = createServer((req, res) => {
   const f = path.join(docs, req.url === '/' ? 'index.html' : req.url.split('?')[0]);
-  try { const b = readFileSync(f); res.writeHead(200, { 'content-type': types[path.extname(f)] || 'application/octet-stream' }); res.end(b); }
-  catch (e) { res.writeHead(404); res.end(); }
+  try {
+    let b = readFileSync(f);
+    if (serveBuild && /(index\.html|sw\.js)$/.test(f)) b = Buffer.from(b.toString('utf8').replace(/const BUILD = \d+;/, 'const BUILD = ' + serveBuild + ';').replace(/id="buildNo">\d+</, 'id="buildNo">' + serveBuild + '<'));
+    res.writeHead(200, { 'content-type': types[path.extname(f)] || 'application/octet-stream', 'cache-control': 'max-age=600' }); res.end(b);
+  } catch (e) { res.writeHead(404); res.end(); }
 });
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
 const url = 'http://127.0.0.1:' + server.address().port + '/';
@@ -153,10 +157,72 @@ const shot = async (page, name) => { if (shots) await page.screenshot({ path: pa
   await page.setInputFiles('#fileIn', { name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('hello'.repeat(100)) });
   await page.waitForFunction(() => /did not decode: not an ATL log/.test(document.getElementById('runNote').textContent));
 
+  // both are now kept on the phone: the downloaded run and the opened file
+  await page.waitForFunction(() => document.querySelectorAll('#savedList .runrow').length === 2);
+  assert.equal(await text(page, '#savedSum'), '2 runs · 288 KB');
+  assert.match(await text(page, '#savedList'), /RUN0002 · 10\.3 s\n.*2026.* · 98 KB · cut short[\s\S]*RUN0002 · 20\.0 s\n.*2026.* · 191 KB\n/);
+  await shot(page, '5-saved');
+
   // ---- 6. disconnect puts everything back ----
   await page.click('#btnConnect');
   await page.waitForFunction(() => document.getElementById('state').textContent === 'Disconnected');
   assert.equal(await page.isDisabled('#btnStart'), true); assert.equal(await text(page, '#btnConnect'), 'CONNECT LOGGER');
+
+  // ---- 6b. reload: the runs are still there and open without the logger; delete takes two taps ----
+  await page.reload();
+  await page.waitForFunction(() => document.querySelectorAll('#savedList .runrow').length === 2);
+  assert.equal(await page.isHidden('#runCard'), true);
+  await page.locator('#savedList button[aria-label="View saved RUN0002.ATL"]').nth(1).click();
+  await page.waitForSelector('#runCard:not([hidden])');
+  assert.equal(await text(page, '#rvLen'), '20.0 s');
+  const del = page.locator('#savedList button[aria-label="Delete saved RUN0002.ATL"]').nth(0);
+  await del.click();
+  assert.equal(await del.innerText(), 'SURE?');
+  assert.equal(await page.locator('#savedList .runrow').count(), 2, 'one tap deletes nothing');
+  await del.click();
+  await page.waitForFunction(() => document.querySelectorAll('#savedList .runrow').length === 1);
+  assert.equal(await text(page, '#savedSum'), '1 run · 191 KB');
+
+  // ---- 6c. a run already on the phone is recognised from its first chunk and not fetched again ----
+  await page.click('#btnConnect');
+  await page.waitForFunction(() => document.querySelectorAll('#runList .runrow').length >= 2);
+  await page.evaluate(() => { window.__logger.log.requests.length = 0; });
+  await page.locator('#runList button[aria-label="Download run 2"]').click();
+  await page.waitForFunction(() => /RUN0002\.ATL is already on this phone/.test(document.getElementById('log').textContent));
+  assert.equal(await page.locator('#savedList .runrow').count(), 1);
+  await page.click('#btnConnect');
+  await page.waitForFunction(() => document.getElementById('state').textContent === 'Disconnected');
+
+  // ---- 6d. no signal: the app still opens, and the saved run still opens ----
+  await page.waitForFunction(() => /stored on this phone/.test(document.getElementById('appState').textContent));
+  await ctx.setOffline(true);
+  await page.reload();
+  assert.equal(await text(page, '#buildNo'), '4');
+  await page.waitForFunction(() => document.querySelectorAll('#savedList .runrow').length === 1);
+  await page.locator('#savedList button[aria-label="View saved RUN0002.ATL"]').click();
+  await page.waitForSelector('#runCard:not([hidden])');
+  assert.match(await text(page, '#rvFacts'), /19,994 samples/);
+  await page.click('#btnUpdate');
+  // (Playwright's offline switch does not reach the browser's own fetch of sw.js, so this only shows that the button answers.)
+  await page.waitForFunction(() => /Could not check|newest build/.test(document.getElementById('appNote').textContent), null, { timeout: 15000 });
+  await shot(page, '6-offline');
+  await ctx.setOffline(false);
+
+  // ---- 6e. a newer build is published: the next visit picks it up and reloads into it by itself; the runs survive ----
+  serveBuild = 5;
+  await page.reload();
+  await page.waitForFunction(() => document.getElementById('buildNo').textContent === '5', null, { timeout: 20000 });
+  await page.waitForFunction(() => document.querySelectorAll('#savedList .runrow').length === 1);
+  // ... but never in the middle of a session with the logger: it waits for the disconnect
+  await page.click('#btnConnect');
+  await page.waitForFunction(() => document.querySelectorAll('#runList .runrow').length >= 2);
+  serveBuild = 6;
+  await page.click('#btnUpdate');
+  await page.waitForFunction(() => /loads when you disconnect/.test(document.getElementById('appNote').textContent), null, { timeout: 20000 });
+  assert.equal(await text(page, '#buildNo'), '5'); assert.equal(await text(page, '#state'), 'Connected (WebUSB)');
+  await page.click('#btnConnect');
+  await page.waitForFunction(() => document.getElementById('buildNo').textContent === '6', null, { timeout: 20000 });
+  serveBuild = null;
   assert.deepEqual(outside, [], 'the page asked for nothing outside its own folder');
   await ctx.close();
 }
@@ -190,7 +256,7 @@ const shot = async (page, name) => { if (shots) await page.screenshot({ path: pa
   await page.click('#btnStart');
   await page.waitForFunction(() => /refused to start: no card/.test(document.getElementById('cmdNote').textContent));
   assert.equal(await page.isDisabled('#btnStart'), false);
-  await shot(page, '5-refused');
+  await shot(page, '7-refused');
   await ctx.close();
 }
 
