@@ -41,7 +41,7 @@ pre{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;line-hei
 </head>
 <body>
 <h1>Altar Telemetry</h1>
-<div class="sub">Logger link test &middot; step 1</div>
+<div class="sub">Logger link test &middot; step 1 &middot; build 2</div>
 <div class="rule"></div>
 
 <div class="earth" id="envBox"></div>
@@ -56,6 +56,7 @@ pre{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;line-hei
     <button id="btnStart" type="button" disabled>Start run</button>
     <button id="btnStop" type="button" disabled>Stop run</button>
   </div>
+  <button id="btnAlt" type="button" hidden style="min-height:44px"></button>
   <div class="hint">Plug the logger into this phone with a USB-C cable first. If another app (a serial terminal) is connected to it, disconnect there, then tap Connect.</div>
 </div>
 
@@ -200,8 +201,23 @@ if (typeof document !== 'undefined') (function () {
   let link = null, live = false, lines = [], split = Parse.splitter(), liveTimer = null, lastCodes = 0;
 
   const hasSerial = 'serial' in navigator, hasUsb = 'usb' in navigator;
+  // Chrome on Android has Web Serial, but only for Bluetooth ports: a cabled logger never shows up in its picker
+  // ("No compatible devices found"). There the cable has to go through WebUSB. On a computer it is the other way round:
+  // the operating system's serial driver owns the device, so WebUSB cannot claim it and Web Serial is the way in.
+  const isAndroid = /Android/i.test(navigator.userAgent);
+  const makers = { 'Web Serial': SerialLink, 'WebUSB': UsbLink };
+  let order = [];
+  if (hasSerial) order.push('Web Serial');
+  if (hasUsb) order.push('WebUSB');
+  if (isAndroid) order.reverse();
+  let method = order[0] || null;
+  function showAlt() {
+    const other = order.filter(function (m) { return m !== method; })[0];
+    $('btnAlt').hidden = !other || !!link;
+    if (other) $('btnAlt').textContent = 'Not found? Try the other way in (' + other + ')';
+  }
   $('envBox').textContent = (hasSerial || hasUsb)
-    ? 'This browser can reach USB devices (' + [hasSerial ? 'Web Serial' : null, hasUsb ? 'WebUSB' : null].filter(Boolean).join(' + ') + ').' + (window.isSecureContext ? '' : ' But this page is not on https, so the browser will refuse.')
+    ? 'This browser can reach USB devices (' + [hasSerial ? 'Web Serial' : null, hasUsb ? 'WebUSB' : null].filter(Boolean).join(' + ') + (isAndroid ? ', Android' : '') + ').' + (window.isSecureContext ? '' : ' But this page is not on https, so the browser will refuse.')
     : 'This browser cannot reach USB devices. Open this page in Chrome on Android, or Chrome or Edge on a computer. iPhone browsers cannot do this.';
 
   function log(s) {
@@ -248,25 +264,30 @@ if (typeof document !== 'undefined') (function () {
   }
   async function connect() {
     if (link) { await stopLive(); const l = link; link = null; await l.close(); setConnected(false); setState('Disconnected'); return; }
-    const l = hasSerial ? SerialLink() : hasUsb ? UsbLink() : null;
+    const l = method ? makers[method]() : null;
     if (!l) { setState('This browser cannot reach USB devices'); return; }
-    setState('Waiting for you to pick the logger…');
+    setState('Waiting for you to pick the logger (' + method + ')…');
     try {
       await l.open(onText, function (err) {
         if (link === l) { link = null; setConnected(false); setState(err ? 'Connection lost: ' + err.message : 'Disconnected'); }
       });
     } catch (e) {
-      setState(e.name === 'NotFoundError' ? 'No logger picked. Is it plugged in, and is the terminal app disconnected?' : 'Could not connect: ' + e.message);
-      log('! ' + e.name + ': ' + e.message);
+      setState(e.name === 'NotFoundError' ? 'No logger picked (' + method + '). Is it plugged in, and is the terminal app closed?' : 'Could not connect (' + method + '): ' + e.message);
+      log('! ' + method + ' ' + e.name + ': ' + e.message);
+      showAlt();
       return;
     }
     link = l; split = Parse.splitter();
-    setConnected(true); setState('Connected (' + l.kind + ')');
+    setConnected(true); setState('Connected (' + l.kind + ')'); $('btnAlt').hidden = true;
     log('--- connected via ' + l.kind + ' ---');
     await link.write('x'); await link.write('\r');          // stop any live printing left running, clear the line
     setTimeout(function () { send('status'); }, 300);
   }
   $('btnConnect').addEventListener('click', connect);
+  $('btnAlt').addEventListener('click', function () {
+    method = order.filter(function (m) { return m !== method; })[0] || method;
+    connect();
+  });
   $('btnStatus').addEventListener('click', async function () { if (live) await stopLive(); setTimeout(function () { send('status'); }, live ? 200 : 0); });
   $('btnStart').addEventListener('click', async function () { if (live) await stopLive(); setTimeout(function () { send('start'); }, 200); });
   $('btnStop').addEventListener('click', async function () { if (live) await stopLive(); setTimeout(function () { send('stop'); }, 200); });
