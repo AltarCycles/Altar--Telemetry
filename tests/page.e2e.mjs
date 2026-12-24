@@ -14,6 +14,7 @@ try { ({ chromium } = require('playwright')); } catch (e) { ({ chromium } = requ
 const here = path.dirname(fileURLToPath(import.meta.url)), docs = path.join(here, '..', 'docs');
 const shots = process.argv[2]; if (shots) mkdirSync(shots, { recursive: true });
 const fixture = readFileSync(path.join(here, 'fixtures', 'RUN0002-bench.ATL'));
+const BUILD = +/const BUILD = (\d+);/.exec(readFileSync(path.join(docs, 'sw.js'), 'utf8'))[1];
 const fakeSrc = readFileSync(path.join(here, 'fake-logger.mjs'), 'utf8').replace('export function', 'function') + '\nwindow.fakeLogger = fakeLogger;';
 
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.webmanifest': 'application/manifest+json', '.png': 'image/png' };
@@ -125,7 +126,8 @@ const shot = async (page, name) => { if (shots) await page.screenshot({ path: pa
   await page.locator('#runList button[aria-label="Download run 2"]').click();
   await page.waitForSelector('#runCard:not([hidden])', { timeout: 30000 });
   assert.equal(await text(page, '#rvTitle'), 'RUN0002'); assert.equal(await text(page, '#rvLen'), '20.0 s');
-  assert.match(await text(page, '#rvFacts'), /Started 2026-12-20 15:44:48 UTC[\s\S]*19,994 samples at 1,000 per second[\s\S]*Fork 0\.0 to 98\.0 %/);
+  assert.match(await text(page, '#rvFacts'), /Started 2026-12-20 15:44:48 UTC[\s\S]*19,994 samples at 1,000 per second/);
+  assert.match(await text(page, '#winText'), /^Whole run, 20\.0 s\.$/);
   assert.match(await text(page, '#rvWarn'), /Not calibrated/);
   assert.match(await text(page, '#log'), /--- got RUN0002\.ATL: 195072 bytes in [\d.]+ s \([\d.]+ [KM]B\/s\), 0 retries, 1 request\(s\) ---/);
   assert.equal(await text(page, '#runList button[aria-label="View run 2"]'), 'VIEW');
@@ -142,6 +144,57 @@ const shot = async (page, name) => { if (shots) await page.screenshot({ path: pa
   await page.touchscreen.tap(box.x + box.width * 0.5, box.y + box.height * 0.5);
   assert.match(await text(page, '#readout'), /^\d+\.\d{3} s · FORK [\d.]+ % · SHOCK [\d.]+ %/);
   await shot(page, '4-run-view');
+
+  // ---- 4b. zoom: the buttons halve the section around the cursor, slide it, and All brings the run back ----
+  const colours = (id) => page.evaluate((cid) => {
+    const cv = document.getElementById(cid), d = cv.getContext('2d').getImageData(0, 0, cv.width, cv.height).data;
+    let rust = 0, ash = 0;
+    for (let i = 0; i < d.length; i += 4) { if (d[i] > 150 && d[i + 1] > 60 && d[i + 1] < 120 && d[i + 2] < 80) rust++; if (d[i] > 180 && d[i + 1] > 180 && d[i + 2] > 180) ash++; }
+    return { rust, ash };
+  }, id);
+  assert.equal(await page.isDisabled('#zOut'), true); assert.equal(await page.isDisabled('#zAll'), true);
+  await page.click('#zIn');
+  assert.match(await text(page, '#winText'), /^Section [45]\.\d\d to 1[45]\.\d\d s \(10\.00 s of 20\.0\)\.$/);   // halved around the cursor, which stays where it was on screen
+  await page.click('#zIn'); await page.click('#zIn');
+  assert.match(await text(page, '#winText'), /\(2\.50 s of 20\.0\)/);
+  const before = await text(page, '#winText');
+  await page.click('#zRight');
+  assert.notEqual(await text(page, '#winText'), before);
+  await page.click('#zLeft');
+  assert.equal(await text(page, '#winText'), before);
+  // two fingers spreading apart zoom in further, around the point between them
+  const cdp = await ctx.newCDPSession(page);
+  const cy = box.y + box.height / 2, cx = box.x + box.width / 2;
+  const touch = (type, xs) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: xs.map((x, id) => ({ x, y: cy, id })) });
+  await touch('touchStart', [cx - 30, cx + 30]);
+  for (const d of [45, 60, 90, 120]) await touch('touchMove', [cx - d, cx + d]);
+  await touch('touchEnd', []);
+  const m1 = /\(([\d.]+) s of 20\.0\)/.exec(await text(page, '#winText'));
+  assert.ok(m1 && +m1[1] > 0.5 && +m1[1] < 0.75, 'pinch took 2.5 s to about a quarter: ' + (m1 && m1[1]));
+  await shot(page, '4b-zoomed');
+
+  // ---- 4c. Travel, Speed and Track describe the section on screen; All puts the whole run back ----
+  await page.click('#tabTravel');
+  assert.match(await text(page, '#winText'), /These numbers cover this section only/);
+  await page.click('#tabTraces'); await page.click('#zAll');
+  assert.match(await text(page, '#winText'), /^Whole run, 20\.0 s\.$/);
+  await page.click('#tabTravel');
+  assert.match(await text(page, '#tblTravel'), /FORK\s+SHOCK\s+Deepest\s+98\.0 %\s+17\.0 %\s+Average\s+[\d.]+ %\s+16\.\d %/);
+  let px2 = await colours('cTravel'); assert.ok(px2.rust > 300 && px2.ash > 300, 'travel bars drawn ' + JSON.stringify(px2));
+  await shot(page, '4c-travel');
+  await page.click('#tabSpeed');
+  assert.match(await text(page, '#tblSpeed'), /Compression, fast \(95th percentile\)\s+\d+ %\/s\s+\d+ %\/s[\s\S]*Rebound, peak\s+\d+ %\/s/);
+  px2 = await colours('cSpeed'); assert.ok(px2.rust > 300 && px2.ash > 300, 'speed bars drawn ' + JSON.stringify(px2));
+  await shot(page, '4d-speed');
+  await page.click('#tabTrack');
+  assert.match(await text(page, '#tblTrack'), /Distance \(from GPS speed\)\s+\d+ ft\s+Top speed\s+32\.0 mph\s+Average speed\s+[\d.]+ mph\s+GPS fix\s+95 % of the time/);
+  px2 = await colours('cTrack'); assert.ok(px2.rust > 500, 'track drawn ' + JSON.stringify(px2));
+  const tb = await page.locator('#cTrack').boundingBox();
+  await page.touchscreen.tap(tb.x + tb.width * 0.5, tb.y + tb.height * 0.2);
+  assert.match(await text(page, '#trackRead'), /^[\d.]+ s · [\d.]+ mph · FORK [\d.]+ · SHOCK [\d.]+$/);
+  await shot(page, '4e-track');
+  await page.click('#tabTraces');
+  assert.match(await text(page, '#readout'), /^\d+\.\d{3} s · FORK/, 'the moment picked on the track is the cursor in Traces');
   let [dl] = await Promise.all([page.waitForEvent('download'), page.click('#btnAtl')]);
   assert.equal(dl.suggestedFilename(), 'RUN0002_2026-12-20_1544Z.ATL');
   assert.ok(readFileSync(await dl.path()).equals(fixture), 'the saved .ATL is byte for byte the file on the card');
@@ -197,7 +250,7 @@ const shot = async (page, name) => { if (shots) await page.screenshot({ path: pa
   await page.waitForFunction(() => /stored on this phone/.test(document.getElementById('appState').textContent));
   await ctx.setOffline(true);
   await page.reload();
-  assert.equal(await text(page, '#buildNo'), '4');
+  assert.equal(await text(page, '#buildNo'), String(BUILD));
   await page.waitForFunction(() => document.querySelectorAll('#savedList .runrow').length === 1);
   await page.locator('#savedList button[aria-label="View saved RUN0002.ATL"]').click();
   await page.waitForSelector('#runCard:not([hidden])');
@@ -209,19 +262,19 @@ const shot = async (page, name) => { if (shots) await page.screenshot({ path: pa
   await ctx.setOffline(false);
 
   // ---- 6e. a newer build is published: the next visit picks it up and reloads into it by itself; the runs survive ----
-  serveBuild = 5;
+  serveBuild = BUILD + 1;
   await page.reload();
-  await page.waitForFunction(() => document.getElementById('buildNo').textContent === '5', null, { timeout: 20000 });
+  await page.waitForFunction((b) => document.getElementById('buildNo').textContent === b, String(BUILD + 1), { timeout: 20000 });
   await page.waitForFunction(() => document.querySelectorAll('#savedList .runrow').length === 1);
   // ... but never in the middle of a session with the logger: it waits for the disconnect
   await page.click('#btnConnect');
   await page.waitForFunction(() => document.querySelectorAll('#runList .runrow').length >= 2);
-  serveBuild = 6;
+  serveBuild = BUILD + 2;
   await page.click('#btnUpdate');
   await page.waitForFunction(() => /loads when you disconnect/.test(document.getElementById('appNote').textContent), null, { timeout: 20000 });
-  assert.equal(await text(page, '#buildNo'), '5'); assert.equal(await text(page, '#state'), 'Connected (WebUSB)');
+  assert.equal(await text(page, '#buildNo'), String(BUILD + 1)); assert.equal(await text(page, '#state'), 'Connected (WebUSB)');
   await page.click('#btnConnect');
-  await page.waitForFunction(() => document.getElementById('buildNo').textContent === '6', null, { timeout: 20000 });
+  await page.waitForFunction((b) => document.getElementById('buildNo').textContent === b, String(BUILD + 2), { timeout: 20000 });
   serveBuild = null;
   assert.deepEqual(outside, [], 'the page asked for nothing outside its own folder');
   await ctx.close();

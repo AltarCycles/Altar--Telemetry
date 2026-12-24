@@ -57,13 +57,24 @@ canvas{display:block;width:100%;height:230px;touch-action:pan-y;border:1px solid
 .key{display:flex;gap:16px;font-size:13px}
 .key i{display:inline-block;width:14px;height:4px;vertical-align:middle;margin-right:6px}
 #readout{min-height:1.5em;font-weight:700}
+canvas.tall{height:300px;touch-action:none}
+.tabs{display:flex;gap:6px}
+.tabs button{flex:1 1 0;min-height:44px;padding:0 4px;font-size:13px}
+.pane{display:flex;flex-direction:column;gap:10px}
+.zoom{display:flex;gap:6px}
+.zoom button{flex:1 1 0;min-height:44px;padding:0;font-size:17px}
+.tbl{display:grid;grid-template-columns:1fr auto auto;gap:6px 14px;font-size:13px;align-items:baseline}
+.tbl.two{grid-template-columns:1fr auto}
+.tbl div{text-align:right;font-weight:700}
+.tbl .th{font-weight:400;color:#999;text-align:left}
+.tbl div:nth-child(-n+3).th{text-align:right;letter-spacing:1px}
 .facts{font-size:13px;line-height:1.6}
 [hidden]{display:none!important}
 </style>
 </head>
 <body>
 <h1>Altar Telemetry</h1>
-<div class="sub">Field app &middot; build <span id="buildNo">4</span></div>
+<div class="sub">Field app &middot; build <span id="buildNo">5</span></div>
 <div class="rule"></div>
 
 <div class="earth" id="envBox"></div>
@@ -105,9 +116,43 @@ canvas{display:block;width:100%;height:230px;touch-action:pan-y;border:1px solid
 <div class="card" id="runCard" hidden>
   <div class="barhead"><span class="big" id="rvTitle"></span><span class="hint" id="rvLen"></span></div>
   <div class="note" id="rvWarn" hidden></div>
-  <div class="key"><span><i style="background:#B85C2A"></i>FORK</span><span><i style="background:#CCCCCC"></i>SHOCK</span><span class="hint" id="rvUnit"></span></div>
-  <canvas id="trace" role="img" aria-label="Fork and shock position over time"></canvas>
-  <div id="readout" class="hint">Drag across the trace to read values.</div>
+  <div class="tabs" role="tablist" aria-label="Views of this run">
+    <button id="tabTraces" type="button" role="tab">Traces</button>
+    <button id="tabTravel" type="button" role="tab">Travel</button>
+    <button id="tabSpeed" type="button" role="tab">Speed</button>
+    <button id="tabTrack" type="button" role="tab">Track</button>
+  </div>
+  <div class="hint" id="winText"></div>
+  <div id="pTraces" class="pane">
+    <div class="key"><span><i style="background:#B85C2A"></i>FORK</span><span><i style="background:#CCCCCC"></i>SHOCK</span><span class="hint rvUnit"></span></div>
+    <canvas id="trace" role="img" aria-label="Fork and shock position over time"></canvas>
+    <div id="readout" class="hint"></div>
+    <div class="zoom" role="group" aria-label="Zoom">
+      <button id="zLeft" type="button" aria-label="Earlier">&#9664;</button>
+      <button id="zOut" type="button" aria-label="Zoom out">&minus;</button>
+      <button id="zAll" type="button">All</button>
+      <button id="zIn" type="button" aria-label="Zoom in">+</button>
+      <button id="zRight" type="button" aria-label="Later">&#9654;</button>
+    </div>
+  </div>
+  <div id="pTravel" class="pane" hidden>
+    <div class="key"><span><i style="background:#B85C2A"></i>FORK</span><span><i style="background:#CCCCCC"></i>SHOCK</span></div>
+    <canvas id="cTravel" role="img" aria-label="Share of time at each depth of travel, fork and shock"></canvas>
+    <div class="hint">Share of time at each depth. Across: how deep into the travel, in steps of 5 %. Up: how much of the time was spent there.</div>
+    <div class="tbl" id="tblTravel"></div>
+  </div>
+  <div id="pSpeed" class="pane" hidden>
+    <div class="key"><span><i style="background:#B85C2A"></i>FORK</span><span><i style="background:#CCCCCC"></i>SHOCK</span></div>
+    <canvas id="cSpeed" role="img" aria-label="Share of time at each shaft speed, fork and shock"></canvas>
+    <div class="hint">Share of time at each shaft speed. Left of 0 is rebound (extending), right is compression. Up: how much of the time.</div>
+    <div class="tbl" id="tblSpeed"></div>
+  </div>
+  <div id="pTrack" class="pane" hidden>
+    <div class="note" id="trackNote" hidden></div>
+    <canvas id="cTrack" class="tall" role="img" aria-label="GPS track of this run, north up"></canvas>
+    <div id="trackRead" class="hint">Touch the track to see that moment. North is up. No map: this works with no signal.</div>
+    <div class="tbl two" id="tblTrack"></div>
+  </div>
   <div class="facts" id="rvFacts"></div>
   <div class="row">
     <button id="btnCsv" type="button">Save CSV</button>
@@ -156,6 +201,7 @@ canvas{display:block;width:100%;height:230px;touch-action:pan-y;border:1px solid
 <script src="atl.js"></script>
 <script src="getrun.js"></script>
 <script src="store.js"></script>
+<script src="analysis.js"></script>
 <script>
 'use strict';
 // ---------- pure helpers (tested in tests/link.test.mjs) ----------
@@ -208,21 +254,21 @@ const Parse = {
 };
 
 // Min and max of each series per pixel column, so a one-sample spike still shows at any zoom. Pure; tested.
-function envelope(values, n, width) {
-  const lo = new Float32Array(width).fill(NaN), hi = new Float32Array(width).fill(NaN);
+function envelope(values, i0, i1, width) {
+  const lo = new Float32Array(width).fill(NaN), hi = new Float32Array(width).fill(NaN), n = i1 - i0;
   if (n < 1) return { lo: lo, hi: hi };
-  for (let i = 0; i < n; i++) {
-    const v = values[i];
+  for (let k = 0; k < n; k++) {
+    const v = values[i0 + k];
     if (v !== v) continue;
-    const x = n === 1 ? 0 : Math.min(width - 1, Math.floor(i * width / n));
+    const x = n === 1 ? 0 : Math.min(width - 1, Math.floor(k * width / n));
     if (!(lo[x] <= v)) lo[x] = v;
     if (!(hi[x] >= v)) hi[x] = v;
   }
   return { lo: lo, hi: hi };
 }
-function seriesRange(values, n) {
+function seriesRange(values, i0, i1) {
   let lo = Infinity, hi = -Infinity;
-  for (let i = 0; i < n; i++) { const v = values[i]; if (v === v) { if (v < lo) lo = v; if (v > hi) hi = v; } }
+  for (let i = i0; i < i1; i++) { const v = values[i]; if (v === v) { if (v < lo) lo = v; if (v > hi) hi = v; } }
   return lo === Infinity ? null : { lo: lo, hi: hi };
 }
 
@@ -302,7 +348,7 @@ function UsbLink() {
 }
 
 // ---------- page ----------
-const BUILD = 4;                // the same number as in sw.js and the page header (tests/link.test.mjs checks all three)
+const BUILD = 5;                // the same number as in sw.js and the page header (tests/link.test.mjs checks all three)
 if (typeof document !== 'undefined') (function () {
   const $ = function (id) { return document.getElementById(id); };
   const logEl = $('log'), stateEl = $('state');
@@ -310,7 +356,7 @@ if (typeof document !== 'undefined') (function () {
   let tap = null;                 // while a list or download runs, console lines go to it first
   let busy = null;                // 'list' | 'download' | null
   let rec = { known: false, on: false, run: null, since: 0 }, recTimer = null, startPending = 0;
-  let runs = [], have = {}, shown = null, dlAbort = null, cursorX = null;
+  let runs = [], have = {}, shown = null, dlAbort = null;
   let saved = [], updateReady = false, swReg = null, installEvt = null;
 
   const hasSerial = 'serial' in navigator, hasUsb = 'usb' in navigator;
@@ -517,36 +563,32 @@ if (typeof document !== 'undefined') (function () {
   $('btnCancel').addEventListener('click', function () { if (dlAbort) dlAbort.abort(); });
 
   // ----- one run on screen -----
+  // shown.view is the section on screen in Traces (sample indices, i1 exclusive); Travel, Speed and Track describe that same section.
   function showRun(bytes, name) {
-    let logd, info, cols;
-    try { logd = ATL.decode(bytes); info = ATL.info(logd); cols = ATL.columns(logd, 1); }
+    let logd, info, cols, r;
+    try { logd = ATL.decode(bytes); info = ATL.info(logd); cols = ATL.columns(logd, 1); r = Analysis.prepare(cols, info); }
     catch (e) { note('runNote', name + ' did not decode: ' + e.message); log('! decode ' + name + ': ' + e.message); return null; }
-    shown = { bytes: bytes, name: name, log: logd, info: info, cols: cols };
-    cursorX = null;
+    shown = { bytes: bytes, name: name, log: logd, info: info, cols: cols, r: r, view: { i0: 0, i1: cols.n }, cur: null, stats: null, track: Analysis.track(r) };
     const n = function (x) { return x.toLocaleString('en-US'); };
     $('runCard').hidden = false;
     $('rvTitle').textContent = name.replace(/\.ATL$/i, '');
     $('rvLen').textContent = info.seconds.toFixed(1) + ' s';
-    $('rvUnit').textContent = info.calibrated ? 'mm' : '% of pot range';
+    document.querySelectorAll('.rvUnit').forEach(function (el) { el.textContent = info.calibrated ? 'mm' : '% of pot range'; });
     const warn = [];
     if (!info.cleanEnd) warn.push('This file has no end record: the recording was cut short (power lost, or the file is incomplete).');
     if (info.crcErrors) warn.push(n(info.crcErrors) + ' damaged block(s) were skipped.');
     if (info.lost) warn.push('The logger lost ' + n(info.lost) + ' sample(s) while recording.');
     if (!info.calibrated) warn.push('Not calibrated: fork and shock show the percentage of each pot\'s electrical range, not millimetres of travel.');
     note('rvWarn', warn.join(' '));
-    const fr = seriesRange(cols.fork, cols.n), sr = seriesRange(cols.shock, cols.n), u = info.calibrated ? ' mm' : ' %';
-    const fix = seriesRange(cols.speed, cols.n);
     const facts = [
       info.startUtc ? 'Started ' + info.startUtc + ' UTC (GPS clock)' : 'Start time unknown (no GPS time when the run began)',
       n(info.fastSamples) + ' samples at ' + n(info.fastHz) + ' per second · logger firmware ' + info.firmware,
-      fr ? 'Fork ' + fr.lo.toFixed(1) + ' to ' + fr.hi.toFixed(1) + u + ' · Shock ' + (sr ? sr.lo.toFixed(1) + ' to ' + sr.hi.toFixed(1) + u : 'no data') : 'No position data',
-      fix ? 'GPS speed up to ' + fix.hi.toFixed(1) + ' mph' : 'No GPS fix during this run',
       info.markers ? n(info.markers) + ' button marker(s)' : null
     ].filter(Boolean);
     const box = $('rvFacts'); box.textContent = '';
     facts.forEach(function (f) { const d = document.createElement('div'); d.textContent = f; box.appendChild(d); });
-    $('readout').textContent = 'Drag across the trace to read values.'; $('readout').className = 'hint';
-    draw();
+    $('readout').textContent = 'Drag across the trace to read values. Pinch, or use the buttons, to zoom.'; $('readout').className = 'hint';
+    setTab('Traces');
     $('runCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
     return info;
   }
@@ -628,54 +670,228 @@ if (typeof document !== 'undefined') (function () {
   $('btnInstall').addEventListener('click', async function () { if (installEvt) { const e = installEvt; installEvt = null; $('btnInstall').hidden = true; try { await e.prompt(); } catch (x) {} } });
   RunStore.persist();
   loadSaved();
-  function draw() {
-    if (!shown) return;
-    const cv = $('trace'), dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight;
-    if (!W || !H) return;
+  let tab = 'Traces';
+  const MINSPAN = 100;            // the closest zoom: a tenth of a second
+  function setTab(t) {
+    tab = t;
+    ['Traces', 'Travel', 'Speed', 'Track'].forEach(function (k) {
+      $('p' + k).hidden = k !== t;
+      const b = $('tab' + k); b.classList.toggle('on', k === t); b.setAttribute('aria-selected', k === t ? 'true' : 'false');
+    });
+    draw();
+  }
+  ['Traces', 'Travel', 'Speed', 'Track'].forEach(function (k) { $('tab' + k).addEventListener('click', function () { if (shown) setTab(k); }); });
+  function setView(i0, i1) {
+    const n = shown.cols.n;
+    let span = Math.max(Math.min(MINSPAN, n), Math.min(n, Math.round(i1 - i0)));
+    i0 = Math.max(0, Math.min(n - span, Math.round(i0)));
+    shown.view = { i0: i0, i1: i0 + span }; shown.stats = null;
+    draw();
+  }
+  function zoom(f) {
+    const v = shown.view, span = v.i1 - v.i0;
+    const c = (shown.cur !== null && shown.cur >= v.i0 && shown.cur < v.i1) ? shown.cur : (v.i0 + v.i1) / 2;      // around the cursor when it is in view
+    const ns = Math.max(Math.min(MINSPAN, shown.cols.n), Math.min(shown.cols.n, span * f));
+    setView(c - (c - v.i0) * ns / span, c - (c - v.i0) * ns / span + ns);
+  }
+  function pan(dir) { const v = shown.view, step = (v.i1 - v.i0) / 2 * dir; setView(v.i0 + step, v.i1 + step); }
+  $('zIn').addEventListener('click', function () { if (shown) zoom(0.5); });
+  $('zOut').addEventListener('click', function () { if (shown) zoom(2); });
+  $('zAll').addEventListener('click', function () { if (shown) setView(0, shown.cols.n); });
+  $('zLeft').addEventListener('click', function () { if (shown) pan(-1); });
+  $('zRight').addEventListener('click', function () { if (shown) pan(1); });
+  function stats() { if (!shown.stats) shown.stats = Analysis.windowStats(shown.r, shown.view.i0, shown.view.i1); return shown.stats; }
+
+  function canvas(id) {
+    const cv = $(id), dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight;
+    if (!W || !H) return null;
     cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
     const g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0);
-    const c = shown.cols, padL = 34, padB = 20, padT = 8, pw = W - padL - 6, ph = H - padT - padB;
-    const fr = seriesRange(c.fork, c.n), sr = seriesRange(c.shock, c.n);
+    g.clearRect(0, 0, W, H); g.font = '11px ui-monospace,Menlo,Consolas,monospace';
+    return { g: g, W: W, H: H };
+  }
+  const GEO = { padL: 34, padR: 6, padT: 8, padB: 20 };
+  function table(id, head, rows) {
+    const el = $(id); el.textContent = '';
+    [head].concat(rows).forEach(function (r, k) {
+      r.forEach(function (c, j) { const d = document.createElement('div'); d.textContent = c; if (k === 0 || j === 0) d.className = 'th'; el.appendChild(d); });
+    });
+  }
+  function draw() {
+    if (!shown) return;
+    const v = shown.view, c = shown.cols, whole = v.i0 === 0 && v.i1 === c.n, st = stats();
+    const a = c.t[v.i0], b = c.t[v.i1 - 1];
+    $('winText').textContent = whole ? 'Whole run, ' + shown.info.seconds.toFixed(1) + ' s.' + (tab === 'Traces' ? '' : ' Zoom in Traces to look at one section.')
+      : 'Section ' + a.toFixed(2) + ' to ' + b.toFixed(2) + ' s (' + (b - a).toFixed(2) + ' s of ' + shown.info.seconds.toFixed(1) + ').' + (tab === 'Traces' ? '' : ' These numbers cover this section only.');
+    ['zOut', 'zAll', 'zLeft', 'zRight'].forEach(function (id) { $(id).disabled = whole; });
+    $('zLeft').disabled = v.i0 === 0; $('zRight').disabled = v.i1 === c.n; $('zIn').disabled = v.i1 - v.i0 <= MINSPAN;
+    if (tab === 'Traces') drawTraces();
+    else if (tab === 'Travel') drawTravel(st);
+    else if (tab === 'Speed') drawSpeed(st);
+    else drawTrack(st);
+  }
+  function drawTraces() {
+    const k = canvas('trace'); if (!k) return;
+    const g = k.g, W = k.W, H = k.H, c = shown.cols, v = shown.view, pw = W - GEO.padL - GEO.padR, ph = H - GEO.padT - GEO.padB;
+    // the scale stays the whole run's, so zooming in time does not make the trace jump up and down
+    const fr = seriesRange(c.fork, 0, c.n), sr = seriesRange(c.shock, 0, c.n);
     const cal = shown.info.cal, full = shown.info.calibrated ? Math.max(cal.fork_stroke_um, cal.shock_stroke_um) / 1000 : 100;
     const top = Math.max(full, fr ? fr.hi : 0, sr ? sr.hi : 0), bot = Math.min(0, fr ? fr.lo : 0, sr ? sr.lo : 0);
-    const y = function (v) { return padT + ph - (v - bot) / (top - bot || 1) * ph; };
-    g.clearRect(0, 0, W, H);
-    g.font = '11px ui-monospace,Menlo,Consolas,monospace'; g.fillStyle = '#999'; g.strokeStyle = '#2A2A2A'; g.lineWidth = 1;
-    for (let k = 0; k <= 4; k++) {
-      const v = bot + (top - bot) * k / 4, yy = Math.round(y(v)) + 0.5;
-      g.beginPath(); g.moveTo(padL, yy); g.lineTo(padL + pw, yy); g.stroke();
-      g.textAlign = 'right'; g.textBaseline = 'middle'; g.fillText(v.toFixed(0), padL - 5, yy);
+    const y = function (val) { return GEO.padT + ph - (val - bot) / (top - bot || 1) * ph; };
+    g.fillStyle = '#999'; g.strokeStyle = '#2A2A2A'; g.lineWidth = 1;
+    for (let q = 0; q <= 4; q++) {
+      const val = bot + (top - bot) * q / 4, yy = Math.round(y(val)) + 0.5;
+      g.beginPath(); g.moveTo(GEO.padL, yy); g.lineTo(GEO.padL + pw, yy); g.stroke();
+      g.textAlign = 'right'; g.textBaseline = 'middle'; g.fillText(val.toFixed(0), GEO.padL - 5, yy);
     }
-    const dur = c.n ? c.t[c.n - 1] : 0;
-    g.textBaseline = 'top'; g.textAlign = 'left'; g.fillText('0 s', padL, padT + ph + 5);
-    g.textAlign = 'right'; g.fillText(dur.toFixed(1) + ' s', padL + pw, padT + ph + 5);
+    g.textBaseline = 'top'; g.textAlign = 'left'; g.fillText(c.t[v.i0].toFixed(v.i1 - v.i0 < 5000 ? 2 : 1) + ' s', GEO.padL, GEO.padT + ph + 5);
+    g.textAlign = 'right'; g.fillText(c.t[v.i1 - 1].toFixed(v.i1 - v.i0 < 5000 ? 2 : 1) + ' s', GEO.padL + pw, GEO.padT + ph + 5);
     const cols = Math.max(1, Math.floor(pw));
     [[c.shock, '#CCCCCC'], [c.fork, '#B85C2A']].forEach(function (sset) {
-      const e = envelope(sset[0], c.n, cols);
+      const e = envelope(sset[0], v.i0, v.i1, cols);
       g.strokeStyle = sset[1]; g.lineWidth = 1.5; g.lineJoin = 'round'; g.beginPath();
       let pen = false;
       for (let x = 0; x < cols; x++) {
         if (e.lo[x] !== e.lo[x]) { pen = false; continue; }
-        const xx = padL + x + 0.5;
+        const xx = GEO.padL + x + 0.5;
         if (!pen) { g.moveTo(xx, y(e.lo[x])); pen = true; } else g.lineTo(xx, y(e.lo[x]));
         if (e.hi[x] !== e.lo[x]) g.lineTo(xx, y(e.hi[x]));
       }
       g.stroke();
     });
-    if (cursorX !== null && c.n) {
-      const fx = Math.max(0, Math.min(1, (cursorX - padL) / pw)), i = Math.min(c.n - 1, Math.round(fx * (c.n - 1)));
-      const xx = Math.round(padL + fx * pw) + 0.5;
-      g.strokeStyle = '#777'; g.lineWidth = 1; g.beginPath(); g.moveTo(xx, padT); g.lineTo(xx, padT + ph); g.stroke();
-      const u = shown.info.calibrated ? ' mm' : ' %', v = function (a) { return a[i] === a[i] ? a[i].toFixed(1) + u : '-'; };
+    const i = shown.cur;
+    if (i !== null && i >= v.i0 && i < v.i1) {
+      const xx = Math.round(GEO.padL + (i - v.i0) / Math.max(1, v.i1 - v.i0 - 1) * pw) + 0.5;
+      g.strokeStyle = '#777'; g.lineWidth = 1; g.beginPath(); g.moveTo(xx, GEO.padT); g.lineTo(xx, GEO.padT + ph); g.stroke();
+    }
+    if (i !== null) {
+      const u = shown.info.calibrated ? ' mm' : ' %', val = function (arr) { return arr[i] === arr[i] ? arr[i].toFixed(1) + u : '-'; };
       $('readout').className = '';
-      $('readout').textContent = c.t[i].toFixed(3) + ' s · FORK ' + v(c.fork) + ' · SHOCK ' + v(c.shock) + (c.speed[i] === c.speed[i] ? ' · ' + c.speed[i].toFixed(1) + ' mph' : '');
+      $('readout').textContent = c.t[i].toFixed(3) + ' s · FORK ' + val(c.fork) + ' · SHOCK ' + val(c.shock) + (c.speed[i] === c.speed[i] ? ' · ' + c.speed[i].toFixed(1) + ' mph' : '');
     }
   }
+  // Two series of percentages as side-by-side bars per bin. ticks: [[fraction across, label], ...]
+  function drawBars(id, fork, shock, ticks, centre) {
+    const k = canvas(id); if (!k) return;
+    const g = k.g, W = k.W, H = k.H, pw = W - GEO.padL - GEO.padR, ph = H - GEO.padT - GEO.padB;
+    const nb = (fork || shock).length;
+    let mx = 0; [fork, shock].forEach(function (s) { if (s) s.forEach(function (p) { if (p > mx) mx = p; }); });
+    const top = mx <= 10 ? 10 : mx <= 25 ? 25 : mx <= 50 ? 50 : 100;
+    g.fillStyle = '#999'; g.strokeStyle = '#2A2A2A'; g.lineWidth = 1;
+    for (let q = 0; q <= 2; q++) {
+      const yy = Math.round(GEO.padT + ph - ph * q / 2) + 0.5;
+      g.beginPath(); g.moveTo(GEO.padL, yy); g.lineTo(GEO.padL + pw, yy); g.stroke();
+      g.textAlign = 'right'; g.textBaseline = 'middle'; g.fillText((top * q / 2) + '%', GEO.padL - 4, yy);
+    }
+    if (centre) { const xx = Math.round(GEO.padL + pw / 2) + 0.5; g.strokeStyle = '#555'; g.beginPath(); g.moveTo(xx, GEO.padT); g.lineTo(xx, GEO.padT + ph); g.stroke(); }
+    g.textBaseline = 'top';
+    ticks.forEach(function (tk) { g.textAlign = tk[0] <= 0 ? 'left' : tk[0] >= 1 ? 'right' : 'center'; g.fillText(tk[1], GEO.padL + pw * tk[0], GEO.padT + ph + 5); });
+    const bw = pw / nb, half = Math.max(1, (bw - 2) / 2);
+    [[fork, '#B85C2A', 0], [shock, '#CCCCCC', 1]].forEach(function (s) {
+      if (!s[0]) return;
+      g.fillStyle = s[1];
+      for (let i = 0; i < nb; i++) {
+        const h = Math.min(1, s[0][i] / top) * ph;
+        if (h > 0) g.fillRect(GEO.padL + i * bw + 1 + s[2] * half, GEO.padT + ph - Math.max(1, h), half, Math.max(1, h));
+      }
+    });
+  }
+  function drawTravel(st) {
+    const f = st && st.fork, s = st && st.shock, mm = shown.r.mm;
+    drawBars('cTravel', f && f.travel, s && s.travel, [[0, '0'], [0.25, '25'], [0.5, '50'], [0.75, '75'], [1, '100 %']], false);
+    const pos = function (e, key) { return !e ? '-' : mm ? e[key].toFixed(1) + ' mm (' + e[key + 'Pct'].toFixed(0) + ' %)' : e[key].toFixed(1) + ' %'; };
+    table('tblTravel', ['', 'FORK', 'SHOCK'], [['Deepest', pos(f, 'max'), pos(s, 'max')], ['Average', pos(f, 'mean'), pos(s, 'mean')]]);
+  }
+  function drawSpeed(st) {
+    const f = st && st.fork, s = st && st.shock, r = shown.r, u = r.mm ? ' mm/s' : ' %/s', L = r.velLimit;
+    drawBars('cSpeed', f && f.speed, s && s.speed, [[0, '-' + L], [0.25, '-' + L / 2], [0.5, '0'], [0.75, '+' + L / 2], [1, '+' + L]], true);
+    const sp = function (e, key) { return e ? e[key].toFixed(0) + u : '-'; };
+    table('tblSpeed', ['', 'FORK', 'SHOCK'], [
+      ['Compression, fast (95th percentile)', sp(f, 'compP95'), sp(s, 'compP95')], ['Compression, peak', sp(f, 'compMax'), sp(s, 'compMax')],
+      ['Rebound, fast (95th percentile)', sp(f, 'rebP95'), sp(s, 'rebP95')], ['Rebound, peak', sp(f, 'rebMax'), sp(s, 'rebMax')]]);
+  }
+  let trackGeo = null;
+  function drawTrack(st) {
+    const tr = shown.track, moved = tr && Math.max(tr.widthM, tr.heightM) >= 3;
+    $('cTrack').hidden = !moved; trackGeo = null;
+    if (!tr) { note('trackNote', 'No GPS fix in this run, so there is no track.'); table('tblTrack', [], []); return; }
+    const g2 = st && st.gps, ft = function (mi) { return mi < 0.19 ? Math.round(mi * 5280) + ' ft' : mi.toFixed(2) + ' mi'; };
+    table('tblTrack', ['', 'THIS SECTION'], g2 ? [['Distance (from GPS speed)', ft(g2.miles)], ['Top speed', g2.maxMph.toFixed(1) + ' mph'], ['Average speed', g2.meanMph.toFixed(1) + ' mph'],
+      ['GPS fix', g2.fixPct.toFixed(0) + ' % of the time']] : [['GPS fix', 'none in this section']]);
+    if (!moved) { note('trackNote', 'The logger stayed within ' + Math.max(1, Math.round(Math.max(tr.widthM, tr.heightM) * 3.281)) + ' ft, so there is no track to draw.'); return; }
+    note('trackNote', '');
+    const k = canvas('cTrack'); if (!k) return;
+    const g = k.g, W = k.W, H = k.H, pad = 18, sc = Math.min((W - 2 * pad) / Math.max(tr.widthM, 1), (H - 2 * pad) / Math.max(tr.heightM, 1));
+    const X = function (i) { return W / 2 + tr.x[i] * sc; }, Y = function (i) { return H / 2 - tr.y[i] * sc; };     // north is up
+    trackGeo = { X: X, Y: Y };
+    const c = shown.cols, v = shown.view, stepN = Math.max(1, Math.round(shown.r.hz / 10));                          // GPS updates ten times a second
+    const path = function (i0, i1, colour, w) {
+      g.strokeStyle = colour; g.lineWidth = w; g.lineJoin = 'round'; g.lineCap = 'round'; g.beginPath();
+      let pen = false;
+      for (let i = i0; i < i1; i += stepN) { if (tr.x[i] !== tr.x[i]) { pen = false; continue; } if (!pen) { g.moveTo(X(i), Y(i)); pen = true; } else g.lineTo(X(i), Y(i)); }
+      g.stroke();
+    };
+    path(0, c.n, '#555', 2); path(v.i0, v.i1, '#B85C2A', 3);
+    // START is a ring, END a filled dot; their labels sit above and below so they stay readable when a lap ends where it began
+    const dot = function (i, kind) {
+      for (let j = i; j >= 0 && j < c.n; j += kind === 'END' ? -stepN : stepN) if (tr.x[j] === tr.x[j]) {
+        const x = X(j), y = Y(j), right = x > W - 60;
+        g.beginPath(); g.arc(x, y, kind === 'CUR' ? 6 : 5, 0, 6.2832);
+        g.fillStyle = kind === 'START' ? '#111' : kind === 'CUR' ? '#B85C2A' : '#CCCCCC'; g.fill();
+        g.strokeStyle = '#CCCCCC'; g.lineWidth = 2; g.stroke();
+        if (kind !== 'CUR') { g.fillStyle = '#999'; g.textAlign = right ? 'right' : 'left'; g.textBaseline = kind === 'START' ? 'bottom' : 'top'; g.fillText(kind, x + (right ? -9 : 9), y + (kind === 'START' ? -5 : 5)); }
+        return;
+      }
+    };
+    dot(0, 'START'); dot(c.n - 1, 'END');
+    if (shown.cur !== null && tr.x[shown.cur] === tr.x[shown.cur]) dot(shown.cur, 'CUR');
+    // scale bar: the longest round length that fits a third of the width
+    const ftPerPx = 3.281 / sc; let bar = 10;
+    [20, 50, 100, 200, 500, 1000, 2640, 5280, 10560, 26400].forEach(function (L) { if (L / ftPerPx <= W / 3) bar = L; });
+    const bx = pad, by = H - 10, bl = bar / ftPerPx;
+    g.strokeStyle = '#999'; g.lineWidth = 2; g.beginPath(); g.moveTo(bx, by - 4); g.lineTo(bx, by); g.lineTo(bx + bl, by); g.lineTo(bx + bl, by - 4); g.stroke();
+    g.fillStyle = '#999'; g.textAlign = 'left'; g.textBaseline = 'bottom'; g.fillText(bar >= 2640 ? (bar / 5280) + ' mi' : bar + ' ft', bx + bl + 6, by + 3);
+  }
   (function () {
-    const cv = $('trace');
-    const at = function (ev) { cursorX = ev.clientX - cv.getBoundingClientRect().left; draw(); };
-    cv.addEventListener('pointerdown', function (ev) { try { cv.setPointerCapture(ev.pointerId); } catch (e) {} at(ev); });
-    cv.addEventListener('pointermove', function (ev) { if (ev.pointerType === 'mouse' ? ev.buttons : true) at(ev); });
+    // Traces: one finger reads values, two fingers zoom and slide the section. Track: a finger picks the nearest moment on the path.
+    const cv = $('trace'), pts = new Map();
+    let pinch = null;
+    const xOf = function (ev) { return ev.clientX - cv.getBoundingClientRect().left; };
+    const idxAt = function (x) {
+      const v = shown.view, pw = cv.clientWidth - GEO.padL - GEO.padR, fx = Math.max(0, Math.min(1, (x - GEO.padL) / pw));
+      return Math.min(v.i1 - 1, v.i0 + Math.round(fx * (v.i1 - v.i0 - 1)));
+    };
+    cv.addEventListener('pointerdown', function (ev) {
+      if (!shown) return;
+      try { cv.setPointerCapture(ev.pointerId); } catch (e) {}
+      pts.set(ev.pointerId, xOf(ev));
+      if (pts.size === 2) {
+        const xs = Array.from(pts.values()), v = shown.view, pw = cv.clientWidth - GEO.padL - GEO.padR, mid = (xs[0] + xs[1]) / 2;
+        pinch = { d: Math.max(10, Math.abs(xs[0] - xs[1])), span: v.i1 - v.i0, anchor: v.i0 + (mid - GEO.padL) / pw * (v.i1 - v.i0) };
+      } else if (pts.size === 1) { shown.cur = idxAt(xOf(ev)); draw(); }
+    });
+    cv.addEventListener('pointermove', function (ev) {
+      if (!shown || !pts.has(ev.pointerId)) return;
+      pts.set(ev.pointerId, xOf(ev));
+      if (pts.size === 2 && pinch) {
+        const xs = Array.from(pts.values()), pw = cv.clientWidth - GEO.padL - GEO.padR, mid = (xs[0] + xs[1]) / 2;
+        const span = Math.max(Math.min(MINSPAN, shown.cols.n), Math.min(shown.cols.n, pinch.span * pinch.d / Math.max(10, Math.abs(xs[0] - xs[1]))));
+        const i0 = pinch.anchor - (mid - GEO.padL) / pw * span;          // the moment under the fingers stays under them
+        setView(i0, i0 + span);
+      } else if (pts.size === 1 && (ev.pointerType !== 'mouse' || ev.buttons)) { shown.cur = idxAt(xOf(ev)); draw(); }
+    });
+    const up = function (ev) { pts.delete(ev.pointerId); if (pts.size < 2) pinch = null; };
+    cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
+    const tk = $('cTrack');
+    const pick = function (ev) {
+      if (!shown || !trackGeo) return;
+      const b = tk.getBoundingClientRect(), px = ev.clientX - b.left, py = ev.clientY - b.top, tr = shown.track, stepN = Math.max(1, Math.round(shown.r.hz / 10));
+      let best = -1, bd = Infinity;
+      for (let i = 0; i < shown.cols.n; i += stepN) { if (tr.x[i] !== tr.x[i]) continue; const dx = trackGeo.X(i) - px, dy = trackGeo.Y(i) - py, d = dx * dx + dy * dy; if (d < bd) { bd = d; best = i; } }
+      if (best >= 0) { shown.cur = best; draw(); const c = shown.cols; $('trackRead').textContent = c.t[best].toFixed(1) + ' s · ' + (c.speed[best] === c.speed[best] ? c.speed[best].toFixed(1) + ' mph' : 'no speed') + ' · FORK ' + c.fork[best].toFixed(1) + ' · SHOCK ' + c.shock[best].toFixed(1); }
+    };
+    tk.addEventListener('pointerdown', pick);
+    tk.addEventListener('pointermove', function (ev) { if (ev.pointerType !== 'mouse' || ev.buttons) pick(ev); });
     window.addEventListener('resize', draw);
   })();
   function saveBlob(parts, type, filename) {

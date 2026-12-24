@@ -8,8 +8,9 @@ A phone web app for the Altar suspension logger: plug the logger into the phone 
 |---|---|---|
 | 1 | Link test: can a phone browser talk to the logger over USB? | Works. Proven on an Android 10 phone, Chrome 159, over WebUSB (23 Dec 2026) |
 | 2 | Download a run over the cable and decode it on the phone | Works on the phone (build 3, 23 Dec 2026) |
-| 4 | Install to the home screen, works offline, keeps runs on the phone | Built (build 4). Passes the page test, including no signal and a build update; not yet tried on the phone |
-| 3 | Traces, histograms and GPS track, laid out for a phone | Next (the app shows one fork and shock trace today) |
+| 4 | Install to the home screen, works offline, keeps runs on the phone | Built (build 4). Passes the page test, including no signal and a build update; not yet confirmed on the phone |
+| 3 | Traces with zoom, travel and speed histograms, GPS track | Built (build 5). Maths checked against known signals; the views have only seen a bench recording, never a real ride |
+| - | Compare two runs, setup sheet, calibration from the phone | Not started |
 
 ## Layout
 
@@ -17,14 +18,16 @@ A phone web app for the Altar suspension logger: plug the logger into the phone 
   - `index.html`: the page, the USB link (Web Serial and WebUSB) and the screen logic.
   - `atl.js`: the `.ATL` log decoder. A line-for-line port of the firmware repo's `tools/atl_decode.py`.
   - `getrun.js`: the run list and the download over the logger's console.
+  - `analysis.js`: shaft speed, histograms, percentiles, distance, track. The same maths as the PC analysis workspace.
   - `store.js`: runs kept on the phone (IndexedDB), keyed by name, size and CRC-32 of the file.
   - `sw.js`, `manifest.webmanifest`, `icon-*.png`: the offline copy and the home-screen install.
 - `tests/`: plain Node tests, no dependencies. Run all three before every push:
-  `node tests/link.test.mjs && node tests/atl.test.mjs && node tests/getrun.test.mjs`
+  `node tests/link.test.mjs && node tests/atl.test.mjs && node tests/getrun.test.mjs && node tests/analysis.test.mjs`
   - `atl.test.mjs` compares the decoder's CSV with the Python decoder's for the same file (every 50th row in full, the whole file by SHA-256).
   - `getrun.test.mjs` downloads through `fake-logger.mjs`, a stand-in for the logger's console that drops and cuts lines.
   - `page.e2e.mjs` (needs Playwright and Chrome) drives the real page at phone size against a made-up USB device.
-  - `fixtures/RUN0002-bench.ATL` is a 20 s bench recording from the prototype with its GPS position replaced by a made-up one. Never commit a real run: it carries where it was recorded.
+  - `analysis.test.mjs` checks the maths on signals with known answers (a line, a parabola, sines), then on the fixture.
+  - `fixtures/RUN0002-bench.ATL` is a 20 s bench recording from the prototype with its GPS position and speed replaced by a made-up loop around 35.0, -82.0. Never commit a real run: it carries where it was recorded.
 
 ## How the link works
 
@@ -53,6 +56,15 @@ Calibrate on the logger (`cal capture fork zero|full`, `cal set fork_stroke_mm N
 Save CSV writes the six columns the analysis workspace imports (`time_s,fork_mm,shock_mm,speed_mph,lat,lon`); Save .ATL keeps the whole recording.
 Every run downloaded or opened is kept on the phone and listed under "On this phone" until deleted there. A run already on the phone
 is recognised from its first 1,536 bytes when you tap Get, and is not fetched again.
+
+## The views
+
+A run opens on **Traces** (fork and shock against time). One finger reads values; two fingers, or the buttons, zoom and slide. The section on
+screen is the selection: **Travel** (share of time in each 5 % of travel), **Speed** (share of time at each shaft speed, with fast and peak
+compression and rebound) and **Track** (GPS path, north up, no map tiles) all describe that section. Speed is a Savitzky-Golay derivative over
+0.051 s; "fast" is the 95th percentile. Without a calibration, positions are percent of pot range and speeds percent per second, binned to
++/-1000 in steps of 100 instead of +/-2000 mm/s in steps of 200. Shock numbers are shaft travel, not wheel travel: the app has no bike
+profile and so no leverage ratio. The workspace's draft tuning rules (Suggestions) are not in this app.
 
 ## Releasing a build
 

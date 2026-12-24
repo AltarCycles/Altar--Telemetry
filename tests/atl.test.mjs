@@ -1,6 +1,7 @@
 // Run: node tests/atl.test.mjs   Checks the JavaScript log decoder (docs/atl.js) against output of the firmware repo's Python decoder
 // (tools/atl_decode.py) for the same file. The fixture is a 20 s bench recording from the prototype (20 Dec 2026, one pot on the fork
-// input, wiring known to be intermittent) with its GPS position replaced by a made-up one, because this repository is public.
+// input, wiring known to be intermittent) with its GPS position and speed replaced by a made-up loop around 35.0, -82.0, because
+// this repository is public and a real run says where it was recorded.
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
@@ -32,8 +33,8 @@ assert.ok(Math.abs(info.seconds - 19.994) < 1e-9);
 const want50 = readFileSync(path.join(here, 'fixtures', 'RUN0002-bench.every50.csv'), 'utf8');
 assert.equal(ATL.csv(log, { decimate: 50 }), want50);
 const full = ATL.csv(log);
-assert.equal(full.length, 2111071);
-assert.equal(createHash('sha256').update(full).digest('hex'), '49ff5a275dfa402da75950db84597e7eceb4d04771c6acd335cfbada82eafb71');
+assert.equal(full.length, 2126979);
+assert.equal(createHash('sha256').update(full).digest('hex'), '395a36bae833026921427dad4362339babfc5682a389fdc00656276cf9415004');
 // the six-column version is the same rows, first six fields
 const basic = ATL.csv(log, { basic: true, decimate: 50 }).split('\n'), wantRows = want50.split('\n');
 assert.equal(basic.length, wantRows.length);

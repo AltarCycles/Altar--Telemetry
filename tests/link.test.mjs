@@ -54,8 +54,9 @@ assert.equal(Parse.saveName('RUN0005.ATL', '2026-12-23 23:41:10'), 'RUN0005_2026
 
 // the trace envelope keeps a one-sample spike and leaves gaps as gaps
 const v = new Float32Array(1000).fill(10); v[500] = 99; v[10] = NaN;
-const e = envelope(v, 1000, 100);
+const e = envelope(v, 0, 1000, 100);
 assert.equal(e.hi[50], 99); assert.equal(e.lo[50], 10); assert.equal(e.hi[49], 10);
-assert.ok(Number.isNaN(envelope(new Float32Array(10).fill(NaN), 10, 5).lo[0]));
-assert.deepEqual(seriesRange(v, 1000), { lo: 10, hi: 99 }); assert.equal(seriesRange(new Float32Array(3).fill(NaN), 3), null);
+assert.ok(Number.isNaN(envelope(new Float32Array(10).fill(NaN), 0, 10, 5).lo[0]));
+const z = envelope(v, 490, 510, 20); assert.equal(z.hi[10], 99); assert.equal(z.lo[10], 99); assert.equal(z.hi[9], 10);     // zoomed to 20 samples, one per column
+assert.deepEqual(seriesRange(v, 0, 1000), { lo: 10, hi: 99 }); assert.deepEqual(seriesRange(v, 0, 400), { lo: 10, hi: 10 }); assert.equal(seriesRange(new Float32Array(3).fill(NaN), 0, 3), null);
 console.log('link tests passed');
