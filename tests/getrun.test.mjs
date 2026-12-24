@@ -88,13 +88,16 @@ await assert.rejects(get(fakeLogger({ 3: file }), 9), /cannot open/);
   await assert.rejects(p, (e) => e.code === 'cancelled');
   assert.equal(io.log.aborts, 1); assert.equal(io.lineBuffer(), '');
 }
-// 8. the run list: newest first, other files ignored, no card reported
+// 8. the run list: newest first, other files ignored, no card reported; a listing with a lost line is not believed
 {
   const t = { timing: { firstMs: 100, quietMs: 30 } };
   assert.deepEqual(await GetRun.list(fakeLogger({ 1: file.subarray(0, 10), 3: file }, { extraFiles: true }), t),
     [{ name: 'RUN0003.ATL', run: 3, size: file.length }, { name: 'RUN0001.ATL', run: 1, size: 10 }]);
   assert.deepEqual(await GetRun.list(fakeLogger({}), t), []);
   await assert.rejects(GetRun.list(fakeLogger({}, { noCard: true }), t), /no memory card/);
+  const io = fakeLogger({ 1: file.subarray(0, 10), 2: file.subarray(0, 20), 3: file }, { dropNth: [2] });   // the first listing loses run 2
+  assert.deepEqual((await GetRun.list(io, t)).map((r) => r.run), [3, 2, 1]);
+  assert.equal(io.log.commands.filter((c) => c === 'ls').length, 3, 'asked until two listings agreed');
 }
 // 9. a file the caller already holds is recognised from its first chunk: the stream is stopped, nothing more is fetched
 {

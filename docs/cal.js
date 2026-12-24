@@ -36,28 +36,37 @@ function ask(io, cmd, pick, opts) {
 }
 
 // The logger's current settings: { values: { key: 'value' }, text: 'key=value\n...' } (text is in ATL.CFG form, for ATL.decode's override)
+// The logger can lose part of a long printout (it drops output the host is slow to read), so a listing counts only when every
+// expected setting and the closing note arrived; otherwise it is asked for again.
+const NEED = ['fork_zero_code', 'fork_full_code', 'fork_stroke_mm', 'shock_zero_code', 'shock_full_code', 'shock_stroke_mm', 'wheel_f_circ_mm', 'wheel_f_ppr', 'wheel_r_circ_mm', 'wheel_r_ppr'];
 async function show(io, opts) {
-  const values = {};
-  await ask(io, 'cal show', function (l) {
-    const m = /^\s*([a-z_]+)=(\S+)\s*$/.exec(l);
-    if (m) { values[m[1]] = m[2]; return undefined; }
-    if (/^\s*\(.*not saved until/.test(l)) return true;       // the closing note
-    return undefined;
-  }, Object.assign({ quietMs: 500 }, opts));
-  if (values.fork_zero_code === undefined) throw CalError('The logger did not list its calibration.');
-  return { values: values, text: textOf(values) };
+  let last = null;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const values = {}; let closed = false;
+    try {
+      await ask(io, 'cal show', function (l) {
+        const m = /^\s*([a-z_]+)=(\S+)\s*$/.exec(l);
+        if (m) { values[m[1]] = m[2]; return undefined; }
+        if (/^\s*\(.*not saved until/.test(l)) { closed = true; return true; }       // the closing note
+        return undefined;
+      }, Object.assign({ quietMs: 500 }, opts));
+    } catch (e) { last = e; if (/does not have that command/.test(e.message)) throw e; continue; }
+    if (closed && NEED.every(function (k) { return /^\d+(\.\d+)?$/.test(values[k] || ''); })) return { values: values, text: textOf(values) };
+    last = CalError('The logger\'s calibration listing kept arriving incomplete.');
+  }
+  throw last;
 }
 function textOf(values) { return Object.keys(values).map(function (k) { return k + '=' + values[k]; }).join('\n') + '\n'; }
 
 // end: 'fork' | 'shock'; which: 'zero' | 'full'. Returns the captured code.
 function capture(io, end, which, opts) {
   return ask(io, 'cal capture ' + end + ' ' + which, function (l) {
-    const m = /^(fork|shock) (zero|full) = (\d+)/.exec(l);
+    const m = /(fork|shock) (zero|full) = (\d+) \(average/.exec(l);      // not anchored: the tail of a cut line may sit in front
     if (m) { if (m[1] !== end || m[2] !== which) throw CalError('The logger answered for a different setting.'); return +m[3]; }
     if (/^sampler not running/.test(l)) throw CalError('The logger is not sampling, so it cannot take a reading.');
     if (/^usage: cal/.test(l) || /^cal show \|/.test(l)) throw CalError('The logger did not accept the request.');
     return undefined;
-  }, Object.assign({ timeoutMs: 4000 }, opts));
+  }, { timeoutMs: (opts && opts.timeoutMs) || 4000 });
 }
 function set(io, key, value, opts) {
   return ask(io, 'cal set ' + key + ' ' + value, function (l) {
@@ -66,14 +75,14 @@ function set(io, key, value, opts) {
     if (/^bad number/.test(l)) throw CalError('The logger could not read "' + value + '" as a number for ' + key + '.');
     if (/^out of range/.test(l)) throw CalError('"' + value + '" is out of range for ' + key + '.');
     return undefined;
-  }, opts);
+  }, { timeoutMs: (opts && opts.timeoutMs) || 3000 });
 }
 function save(io, opts) {
   return ask(io, 'cal save', function (l) {
     if (/^saved ATL\.CFG/.test(l)) return true;
     if (/^save failed/.test(l)) throw CalError('The logger could not save (is the memory card in?).');
     return undefined;
-  }, Object.assign({ timeoutMs: 5000 }, opts));
+  }, { timeoutMs: (opts && opts.timeoutMs) || 5000 });
 }
 
 // Is this end still at the logger's defaults (never calibrated)?

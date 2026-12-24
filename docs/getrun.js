@@ -172,8 +172,7 @@ async function download(io, run, opts) {
 }
 
 // 'ls' has no end marker: take lines until the console goes quiet.
-async function list(io, opts) {
-  const T = Object.assign({ firstMs: 2500, quietMs: 450 }, (opts || {}).timing || {});
+async function listOnce(io, T) {
   const q = lineQueue(io), out = [];
   try {
     await io.write('\rls\r');
@@ -182,13 +181,26 @@ async function list(io, opts) {
       const l = await q.next(wait);
       if (l === null) break;
       if (/^no card/.test(l)) throw GetError('The logger reports no memory card.', 'refused');
-      const m = /^\s*(RUN(\d{4})\.ATL)\s+(\d+) bytes/.exec(l);
+      const m = /^\s*(RUN(\d{4})\.ATL)\s+(\d+) bytes\s*$/.exec(l);
       if (m) { out.push({ name: m[1], run: +m[2], size: +m[3] }); wait = T.quietMs; }
       else if (/\S/.test(l)) wait = T.quietMs;
     }
   } finally { q.close(); }
   out.sort(function (a, b) { return b.run - a.run; });
   return out;
+}
+// The logger can lose lines of a printout, and a short list looks just like a complete one. So the list is asked for until two
+// answers in a row are the same (normally the first two), up to five times.
+async function list(io, opts) {
+  const T = Object.assign({ firstMs: 2500, quietMs: 300 }, (opts || {}).timing || {});
+  const key = function (l) { return l.map(function (r) { return r.name + ':' + r.size; }).join(','); };
+  let prev = await listOnce(io, T);
+  for (let k = 0; k < 4; k++) {
+    const cur = await listOnce(io, T);
+    if (key(cur) === key(prev)) return cur;
+    prev = cur.length >= prev.length ? cur : prev;
+  }
+  return prev;
 }
 
 const GetRun = { download: download, list: list, parseLine: parseLine, GetError: GetError, CHUNK: CHUNK, ABORT_KEYS: ABORT_KEYS };

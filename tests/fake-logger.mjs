@@ -47,6 +47,7 @@ export function fakeLogger(files, opts = {}) {
     if (lossy && opts.dropLine && rnd() < opts.dropLine) return;
     if (lossy && opts.cutLine && rnd() < opts.cutLine) { pendingCut = l.slice(0, Math.floor(l.length * rnd())); return; }
     if (opts.dropNth && opts.dropNth.includes(emitted)) return;
+    if (opts.dropIf && opts.dropIf(l, emitted)) return;
     sink(l);
   }
   function tick() {

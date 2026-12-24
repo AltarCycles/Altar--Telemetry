@@ -30,18 +30,44 @@ const server = createServer((req, res) => {
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
 const url = 'http://127.0.0.1:' + server.address().port + '/';
 
-// In the page: a USB device whose bulk endpoints are wired to the stand-in logger. Output comes back in odd-sized pieces, as on a real link.
+// In the page: a USB device whose bulk endpoints are wired to the stand-in logger, with the real logger's output behaviour:
+//  - each printed line goes out as its own short transfer, so it needs a read of its own waiting on the host
+//  - with no read waiting, up to 256 bytes sit in the device's buffer; anything more is thrown away after 5 ms
+// The device keeps its own clock: the page and this stand-in share one thread, so while the page's script is busy the stand-in
+// cannot run either. Each read is stamped when the page asks for it, and a line counts as taken only by a read that was already
+// waiting within 5 ms of the device starting to push that line. A read that turns up later is too late for it.
+// arg.slowMs makes the page's own script slow (a busy wait every time text arrives), the way a phone's is.
 function installFakeUsb(arg) {
-  const fixtureB64 = arg.file, lossy = arg.lossy;
+  const fixtureB64 = arg.file, lossy = arg.lossy || {};
   const bin = atob(fixtureB64), file = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) file[i] = bin.charCodeAt(i);
-  let out = '', waiter = null, dtr = false;
-  const pump = () => { if (waiter && out.length) { const w = waiter; waiter = null; w(); } };
-  const logger = fakeLogger({ 1: file.subarray(0, 97280), 2: file }, Object.assign({ raw: (t) => { if (dtr) { out += t; pump(); } }, newRunFile: file.subarray(0, 58368), chunkMs: 2 }, lossy || {}));
+  let fifo = '', dtr = false, pumping = false, opened = false;
+  const reads = [], lines = [];
+  window.__usb = { dropped: 0, maxWaiting: 0 };
+  const tick = () => new Promise((res) => { const c = new MessageChannel(); c.port1.onmessage = () => res(); c.port2.postMessage(0); });
+  const give = (resolve, text) => resolve({ status: 'ok', data: new DataView(new TextEncoder().encode(text).buffer) });
+  let devClock = 0;
+  async function pump() {
+    if (pumping) return; pumping = true;
+    while (lines.length) {
+      const ln = lines.shift(), t = ln.t, start = Math.max(ln.at, devClock);
+      for (;;) {
+        if (reads.length && reads[0].at <= start + 5) { const r = reads.shift(); devClock = Math.max(start, r.at); give(r, fifo + t); fifo = ''; break; }
+        if (fifo.length + t.length <= 256) { fifo += t; devClock = start; break; }
+        if (performance.now() - start >= 5) { window.__usb.dropped++; devClock = start + 5; break; }
+        await tick();
+      }
+      await tick();
+    }
+    pumping = false;
+  }
+  if (arg.slowMs) { const dec = TextDecoder.prototype.decode; TextDecoder.prototype.decode = function () { const t0 = performance.now(); while (performance.now() - t0 < arg.slowMs) { /* busy */ } return dec.apply(this, arguments); }; }
+  if (typeof lossy.dropIf === 'string') lossy.dropIf = (0, eval)('(' + lossy.dropIf + ')');
+  const logger = fakeLogger({ 1: file.subarray(0, 97280), 2: file }, Object.assign({ raw: (t) => { if (dtr) { lines.push({ t, at: performance.now() }); pump(); } }, newRunFile: file.subarray(0, 58368), chunkMs: 2 }, lossy));
   window.__logger = logger;
   const dev = {
-    opened: false, configuration: null,
-    async open() { this.opened = true; },
+    configuration: null,
+    async open() { opened = true; },
     async selectConfiguration() {
       this.configuration = { interfaces: [
         { interfaceNumber: 0, alternates: [{ interfaceClass: 0x02, endpoints: [{ type: 'interrupt', direction: 'in', endpointNumber: 1 }] }] },
@@ -49,23 +75,24 @@ function installFakeUsb(arg) {
     },
     async claimInterface() {},
     async controlTransferOut(setup) { if (setup.request === 0x22) dtr = !!(setup.value & 1); return { status: 'ok' }; },
-    async transferIn(ep, len) {
-      if (!out.length) await new Promise((res) => { waiter = res; });
-      if (!this.opened) throw new DOMException('The device was disconnected.', 'NetworkError');
-      const n = Math.min(len, out.length, 64 * (1 + Math.floor(Math.random() * 40)) - (Math.random() < 0.3 ? 17 : 0));
-      const piece = out.slice(0, Math.max(1, n)); out = out.slice(piece.length);
-      return { status: 'ok', data: new DataView(new TextEncoder().encode(piece).buffer) };
+    transferIn(ep, len) {
+      return new Promise((resolve, reject) => {
+        if (!opened) { reject(new DOMException('The device was disconnected.', 'NetworkError')); return; }
+        if (fifo.length) { const t = fifo; fifo = ''; give(resolve, t); return; }
+        resolve.reject = reject; resolve.at = performance.now(); reads.push(resolve);
+        if (reads.length > window.__usb.maxWaiting) window.__usb.maxWaiting = reads.length;
+      });
     },
     async transferOut(ep, data) { await logger.write(new TextDecoder().decode(data)); return { status: 'ok' }; },
     async clearHalt() {},
-    async close() { this.opened = false; if (waiter) { const w = waiter; waiter = null; w(); } }
+    async close() { opened = false; while (reads.length) reads.shift().reject(new DOMException('The device was disconnected.', 'NetworkError')); }
   };
   Object.defineProperty(navigator, 'usb', { value: { requestDevice: async () => dev }, configurable: true });
 }
 
 const browser = await chromium.launch({ channel: 'chrome', headless: true });
 const errors = [];
-async function open(lossy) {
+async function open(lossy, slowMs) {
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, hasTouch: true, acceptDownloads: true,
     userAgent: 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36' });
   const page = await ctx.newPage();
@@ -74,7 +101,7 @@ async function open(lossy) {
   const outside = [];
   page.on('request', (r) => { if (!r.url().startsWith(url) && !r.url().startsWith('blob:')) outside.push(r.url()); });
   await page.addInitScript(fakeSrc);
-  await page.addInitScript(installFakeUsb, { file: fixture.toString('base64'), lossy: lossy || null });
+  await page.addInitScript(installFakeUsb, { file: fixture.toString('base64'), lossy: lossy || null, slowMs: slowMs || 0 });
   await page.goto(url);
   return { page, ctx, outside };
 }
@@ -386,6 +413,58 @@ const shot = async (page, name) => { if (shots) await page.screenshot({ path: pa
   await page.click('#btnConnect');
   await page.waitForFunction(() => document.getElementById('calState').textContent === 'Connect the logger to calibrate.');
   assert.equal(await page.isHidden('#calBody'), true);
+  await ctx.close();
+}
+
+// ---- 11. a slow phone: the page's script takes 12 ms over every piece of text, far past the logger's 5 ms patience.
+//          Reads are kept queued in the browser, so nothing is lost: status, the run list and the calibration all arrive whole. ----
+{
+  const { page, ctx } = await open({ pot: { fork: 1262, shock: 10798 } }, 12);
+  await page.click('#btnConnect');
+  await page.waitForSelector('#calBody:not([hidden])', { timeout: 20000 });
+  const usb = await page.evaluate(() => window.__usb);
+  assert.equal(usb.dropped, 0, 'the logger had to throw output away: ' + JSON.stringify(usb));
+  assert.ok(usb.maxWaiting >= 16, 'reads kept waiting: ' + usb.maxWaiting);
+  assert.equal(await text(page, '#tBatt'), '92 % · 4.18 V'); assert.equal(await text(page, '#tSats'), '16');
+  assert.equal(await page.locator('#runList .runrow').count(), 2);
+  assert.equal(await page.evaluate(() => window.__logger.log.commands.filter((c) => c === 'status').length), 1, 'status was whole the first time');
+  assert.equal(await page.evaluate(() => window.__logger.log.commands.filter((c) => c === 'cal show').length), 1);
+  await page.click('#btnForkZ');
+  await page.waitForFunction(() => document.getElementById('calForkZ').textContent === '1,262');
+  assert.equal((await page.evaluate(() => window.__usb)).dropped, 0);
+  // A download at this speed is a different matter: 12 ms per chunk, sustained, is slower than the logger sends, so chunks are
+  // lost. The download asks again from the last good byte and still ends with the exact file.
+  await page.locator('#runList button[aria-label="Download run 2"]').click();
+  await page.waitForSelector('#runCard:not([hidden])', { timeout: 120000 });
+  await page.waitForFunction(() => /--- got RUN0002\.ATL: 195072 bytes/.test(document.getElementById('log').textContent));
+  assert.match(await text(page, '#rvFacts'), /19,994 samples/);
+  await ctx.close();
+}
+
+// ---- 12. and when lines are lost anyway: status and the calibration listing are asked for again, never half believed;
+//          a cut line does not swallow the next answer; live lines stay out of the log ----
+{
+  const { page, ctx } = await open({ pot: { fork: 37286, shock: 9199 }, dropIf: function (l) {
+    // lose the 'run' line of the first status, and everything from shock_full_code on in the first calibration listing
+    const seen = window.__seen || (window.__seen = {});
+    if (/^run\s+:/.test(l) && !seen.run) { seen.run = 1; return true; }
+    if (/shock_full_code/.test(l) && !seen.cal) { seen.cal = 1; seen.cut = 9; return true; }
+    if (seen.cut > 0 && /=|not saved until/.test(l)) { seen.cut--; return true; }
+    return false;
+  }.toString() });
+  await page.click('#btnConnect');
+  await page.waitForSelector('#calBody:not([hidden])', { timeout: 20000 });
+  assert.equal(await page.evaluate(() => window.__logger.log.commands.filter((c) => c === 'status').length), 2);
+  assert.equal(await page.evaluate(() => window.__logger.log.commands.filter((c) => c === 'cal show').length), 2);
+  assert.equal(await page.isDisabled('#btnStart'), false, 'the recording state is known, so Start works');
+  assert.equal(await text(page, '#calShockNow'), 'SHOCK: not calibrated');
+  await page.waitForFunction(() => /status came back incomplete, asking again/.test(document.getElementById('log').textContent));
+  await page.click('#btnLive');
+  await page.waitForFunction(() => /%/.test(document.getElementById('vFork').textContent));
+  await page.click('#btnForkZ');
+  await page.waitForFunction(() => document.getElementById('calForkZ').textContent === '37,286');
+  await page.waitForTimeout(400);
+  assert.doesNotMatch(await text(page, '#log'), /codes CH0|pin mV|brake F|did not answer/);
   await ctx.close();
 }
 

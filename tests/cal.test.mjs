@@ -68,4 +68,17 @@ assert.ok(Math.abs(Cal.mmOf(32767.5, 1260, 64275, 160) - 80) < 1e-9); assert.equ
   await io.write('\rlive 240\r');
   assert.equal(await Cal.capture(io, 'shock', 'zero', q), 6000);
 }
+// what the phone showed on 23 Dec 2026: the listing cut off part way, then the next answer glued onto the cut line
+{
+  const io = fakeLogger({}, { dropNth: [5, 6, 7, 8, 9, 10, 11, 12, 13, 14] });      // first 'cal show': everything after shock_zero_code is lost
+  const c = await Cal.show(io, q);
+  assert.equal(c.values.shock_full_code, '65536'); assert.equal(c.values.wheel_r_ppr, '1');
+  assert.equal(io.log.commands.filter((x) => x === 'cal show').length, 2, 'the cut listing was not accepted; it was asked for again');
+  const never = fakeLogger({}, { dropIf: (l) => /shock_full_code/.test(l) });        // that one line never gets through
+  await assert.rejects(Cal.show(never, q), /kept arriving incomplete/);
+  assert.equal(never.log.commands.filter((x) => x === 'cal show').length, 4);
+  // a capture answer with the tail of a cut line in front of it is still read
+  let h = null; const glued = { setLineHandler(fn) { h = fn; }, async write() { setTimeout(() => h && h("  shock_full_codefork zero = 37286 (average of 100 readings; 'cal save' to keep)"), 0); } };
+  assert.equal(await Cal.capture(glued, 'fork', 'zero', q), 37286);
+}
 console.log('cal tests passed');

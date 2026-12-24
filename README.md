@@ -10,7 +10,8 @@ A phone web app for the Altar suspension logger: plug the logger into the phone 
 | 2 | Download a run over the cable and decode it on the phone | Works on the phone (build 3, 23 Dec 2026) |
 | 4 | Install to the home screen, works offline, keeps runs on the phone | Built (build 4). Passes the page test, including no signal and a build update; not yet confirmed on the phone |
 | 3 | Traces with zoom, travel and speed histograms, GPS track | Built (build 5). Maths checked against known signals; the views have only seen a bench recording, never a real ride |
-| 5 | Calibrate the pots from the phone; lend that calibration to older runs | Built (build 6). Passes its tests against a stand-in logger; not yet tried on the logger |
+| 5 | Calibrate the pots from the phone; lend that calibration to older runs | Works on the logger (build 6, 23 Dec 2026): fork calibrated and saved from the phone |
+| 6 | Stop losing console output on the phone (build 7) | Built. The phone's log of 23 Dec showed status and the calibration listing cut short after connect; not yet re-tried on the phone |
 | - | Bike profile, compare two runs, bottom-out and balance counts, brake pressure scaling | Not started |
 
 ## Layout
@@ -36,6 +37,18 @@ A phone web app for the Altar suspension logger: plug the logger into the phone 
 The logger (SparkFun Thing Plus RP2350, firmware 0.3.1 or newer) shows up as a USB serial device, vendor ID `2E8A`.
 On a computer the page uses Web Serial (Chrome, Edge). On Android it uses WebUSB and drives the CDC-ACM interface by hand,
 because Chrome's Web Serial on Android only lists Bluetooth ports. It must be served over https. iPhone browsers have neither API.
+
+Reading without losing output (build 7). The logger throws console output away when the host has not read for 5 ms, and it sends each
+printed line as its own short USB transfer. A page that asks for one transfer at a time therefore has to get back to the browser between
+every two lines, and a busy moment loses lines: on the phone, the first `status` and `cal show` after connecting arrived cut short. So:
+- On WebUSB the page keeps 16 reads waiting in the browser (`USB_READS`), takes results in the order asked, and queues the next read
+  before doing anything with the one that arrived. The raw log is drawn once per frame, not once per line.
+- Nothing long is believed unless it is whole: `status` is asked again (up to 3 times) until its `run` line has arrived; `cal show` must
+  contain every setting and its closing note or it is asked again (up to 4 times); `ls`, which has no end marker, is asked until two
+  listings in a row agree.
+- Before any command goes out, a line the logger never finished is pushed through as it is, so it cannot glue onto the next answer.
+- `tests/page.e2e.mjs` models this: its made-up USB device needs a waiting read per line, buffers 256 bytes, and drops after 5 ms on its
+  own clock; one test makes the page's script take 12 ms over every piece of text.
 
 Console rules the page depends on:
 - Commands end with a carriage return only. A line feed after it counts as a second key press and stops `live`.

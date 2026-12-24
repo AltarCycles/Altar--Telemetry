@@ -81,7 +81,7 @@ summary{min-height:44px;display:flex;align-items:center;color:#999;font-size:13p
 </head>
 <body>
 <h1>Altar Telemetry</h1>
-<div class="sub">Field app &middot; build <span id="buildNo">6</span></div>
+<div class="sub">Field app &middot; build <span id="buildNo">7</span></div>
 <div class="rule"></div>
 
 <div class="earth" id="envBox"></div>
@@ -285,15 +285,20 @@ const Parse = {
     return m ? base + '_' + m[1] + '_' + m[2] + m[3] + 'Z' : base;
   },
   // Splits a byte/character stream into lines. A bare prompt ("> ") stays in the tail until more text arrives.
+  // flush() hands back a line the logger never finished (its output was cut) so it cannot glue onto the next answer.
   splitter() {
     let tail = '';
-    return function (chunk) {
+    const fn = function (chunk) {
       tail += chunk;
       const out = tail.split(/\r\n|\n|\r/);
       tail = out.pop();
       return out.map(function (l) { return l.replace(/^(> )+/, ''); });
     };
-  }
+    fn.flush = function () { const rest = tail.replace(/^(> )+/, '').replace(/^>$/, ''); tail = ''; return rest; };
+    return fn;
+  },
+  // lines of the logger's twice-a-second live printout (kept out of the raw log)
+  liveNoise(line) { return /^\s*(pin mV:|fork -?[\d.]+ mm|wheel F |imu raw )/.test(line) || /^\(live stopped\)|^\(\d+ line\(s\) at/.test(line); }
 };
 
 // Min and max of each series per pixel column, so a one-sample spike still shows at any zoom. Pure; tested.
@@ -317,6 +322,7 @@ function seriesRange(values, i0, i1) {
 
 // ---------- transports: Web Serial where the browser has it, WebUSB (CDC-ACM by hand) otherwise ----------
 const PICO_VID = 0x2E8A;
+const USB_READS = 16;          // reads kept waiting on WebUSB: enough for the longest burst the logger prints (status, 18 lines) with room to spare
 
 function SerialLink() {
   let port, reader, writer, alive = false;
@@ -370,10 +376,18 @@ function UsbLink() {
       await dev.controlTransferOut({ requestType: 'class', recipient: 'interface', request: 0x22, value: 0x03, index: ix });
       alive = true;
       (async function () {
-        const dec = new TextDecoder();
+        // The logger throws output away when nobody has read from it for 5 ms, and it sends each printed line as its own
+        // short transfer. One read at a time means every line waits for this page's script to ask again: a busy moment
+        // (drawing, a slow phone) and lines are gone, which is what a real phone showed on 23 Dec 2026. So a batch of reads
+        // is kept waiting in the browser at all times, results are taken in the order they were asked for, and the next
+        // read is queued before anything is done with the one that just arrived.
+        const dec = new TextDecoder(), waiting = [];
+        const more = function () { const p = dev.transferIn(epIn, 4096); p.catch(function () {}); waiting.push(p); };
         try {
+          for (let i = 0; i < USB_READS; i++) more();
           while (alive) {
-            const r = await dev.transferIn(epIn, 4096);
+            const r = await waiting.shift();
+            more();
             if (r.status === 'stall') { await dev.clearHalt('in', epIn); continue; }
             if (r.data && r.data.byteLength) onText(dec.decode(r.data, { stream: true }));
           }
@@ -391,7 +405,7 @@ function UsbLink() {
 }
 
 // ---------- page ----------
-const BUILD = 6;                // the same number as in sw.js and the page header (tests/link.test.mjs checks all three)
+const BUILD = 7;                // the same number as in sw.js and the page header (tests/link.test.mjs checks all three)
 if (typeof document !== 'undefined') (function () {
   const $ = function (id) { return document.getElementById(id); };
   const logEl = $('log'), stateEl = $('state');
@@ -422,11 +436,13 @@ if (typeof document !== 'undefined') (function () {
     ? 'This browser can reach USB devices (' + [hasSerial ? 'Web Serial' : null, hasUsb ? 'WebUSB' : null].filter(Boolean).join(' + ') + (isAndroid ? ', Android' : '') + ').' + (window.isSecureContext ? '' : ' But this page is not on https, so the browser will refuse.')
     : 'This browser cannot reach USB devices, so it cannot talk to the logger. Open this page in Chrome on Android, or Chrome or Edge on a computer. iPhone browsers cannot do this. You can still open a saved .ATL file below.';
 
+  let logDirty = false;
   function log(s) {
     lines.push(s);
     if (lines.length > 400) lines = lines.slice(-400);
-    logEl.textContent = lines.join('\n');
-    logEl.scrollTop = logEl.scrollHeight;
+    if (logDirty) return;
+    logDirty = true;
+    (window.requestAnimationFrame || setTimeout)(function () { logDirty = false; logEl.textContent = lines.join('\n'); logEl.scrollTop = logEl.scrollHeight; });
   }
   function setState(s) { stateEl.textContent = s; }
   function note(id, text) { const el = $(id); el.textContent = text || ''; el.hidden = !text; }
@@ -480,7 +496,7 @@ if (typeof document !== 'undefined') (function () {
     if (!l) return;
     const c = Parse.codes(l);
     if (c) { showCodes(c); return; }                         // live blocks stay out of the raw log
-    if (/^\s*(pin mV:|fork [\d.]+ mm|wheel F |imu raw )/.test(l) || /^\(live stopped\)|^\(\d+ line\(s\) at/.test(l)) return;
+    if (Parse.liveNoise(l)) return;
     log(l);
     const b = Parse.battery(l); if (b) $('tBatt').textContent = b.pct + ' % · ' + (b.mv / 1000).toFixed(2) + ' V';
     const s = Parse.sats(l); if (s !== null) $('tSats').textContent = s;
@@ -493,8 +509,10 @@ if (typeof document !== 'undefined') (function () {
   function onText(t) { split(t).forEach(onLine); }
   // A carriage return first: if "live" is printing, that stops it and is swallowed; otherwise an empty line does nothing.
   // Never a line feed: the logger treats it as a second key press.
+  function flushCut() { const rest = split.flush(); if (rest) onLine(rest); }
   async function send(cmd) {
     if (!link) return;
+    flushCut();
     try { await link.write('\r' + cmd + '\r'); } catch (e) { log('! send failed: ' + e.message); }
   }
   async function stopLive() {
@@ -532,12 +550,25 @@ if (typeof document !== 'undefined') (function () {
     refresh();
     // Whatever the logger was doing: the first delete key stops a live printout or a download, the rest empty its line buffer.
     await link.write('\x7F'.repeat(100) + '\r');
-    setTimeout(function () { send('status'); }, 300);
-    setTimeout(async function () { if (link === l && !busy) { await listRuns(); if (link === l) calLoad(); } }, 1100);
+    const sleep = function (ms) { return new Promise(function (res) { setTimeout(res, ms); }); };
+    busy = 'hello'; refresh();
+    try {
+      await sleep(250);
+      // status tells whether a run is recording; Start and Stop stay off until that line has arrived, so ask up to three times
+      for (let k = 0; k < 3 && link === l && !rec.known; k++) {
+        if (k) log('--- status came back incomplete, asking again ---');
+        await send('status');
+        for (let w = 0; w < 24 && link === l && !rec.known; w++) await sleep(50);
+        await sleep(150);
+      }
+    } finally { if (busy === 'hello') busy = null; refresh(); }
+    if (link !== l) return;
+    await listRuns();
+    if (link === l) await calLoad();
   }
 
   // ----- runs on the logger -----
-  const io = { write: function (s) { return link.write(s); }, setLineHandler: function (fn) { tap = fn; } };
+  const io = { write: function (s) { flushCut(); return link.write(s); }, setLineHandler: function (fn) { tap = fn; } };
   function renderRuns() {
     const box = $('runList');
     box.textContent = '';

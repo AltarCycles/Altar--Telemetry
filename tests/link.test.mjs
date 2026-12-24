@@ -59,4 +59,15 @@ assert.equal(e.hi[50], 99); assert.equal(e.lo[50], 10); assert.equal(e.hi[49], 1
 assert.ok(Number.isNaN(envelope(new Float32Array(10).fill(NaN), 0, 10, 5).lo[0]));
 const z = envelope(v, 490, 510, 20); assert.equal(z.hi[10], 99); assert.equal(z.lo[10], 99); assert.equal(z.hi[9], 10);     // zoomed to 20 samples, one per column
 assert.deepEqual(seriesRange(v, 0, 1000), { lo: 10, hi: 99 }); assert.deepEqual(seriesRange(v, 0, 400), { lo: 10, hi: 10 }); assert.equal(seriesRange(new Float32Array(3).fill(NaN), 0, 3), null);
+
+// a cut line is handed back by flush, the prompt alone is not; the next answer then stands on its own
+const sp2 = Parse.splitter();
+assert.deepEqual(sp2('  shock_zero_code=0\r\n  shock_full_code'), ['  shock_zero_code=0']);
+assert.equal(sp2.flush(), '  shock_full_code');
+assert.deepEqual(sp2("fork zero = 37286 (average of 100 readings; 'cal save' to keep)\r\n> "), ["fork zero = 37286 (average of 100 readings; 'cal save' to keep)"]);
+assert.equal(sp2.flush(), '');
+// the live printout as the phone showed it on 23 Dec 2026, negative travel included
+assert.ok(Parse.liveNoise('  fork -5.638 mm (ratio 38250), shock 14.037 mm (ratio 9199), brake sensor F 21 mV R 9 mV (CH2/CH3 pin x 3/2, only if the sensors are powered)'));
+assert.ok(Parse.liveNoise('  pin mV: CH0 75 CH1 543') && Parse.liveNoise('(live stopped)') && Parse.liveNoise('(240 line(s) at 2 Hz; press any key to stop)'));
+assert.ok(!Parse.liveNoise("fork zero = 37286 (average of 100 readings; 'cal save' to keep)") && !Parse.liveNoise('battery   : 4178 mV, 92 %'));
 console.log('link tests passed');

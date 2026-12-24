@@ -2,7 +2,7 @@
  * A new build is picked up when the browser re-checks this file (every visit with signal): it installs beside the old one,
  * takes over at once, and the page reloads itself when it is not in the middle of something.
  * BUILD must change with every release (tests/link.test.mjs checks it against the page header). */
-const BUILD = 6;
+const BUILD = 7;
 const CACHE = 'altar-telemetry-build-' + BUILD;
 const FILES = ['./', 'atl.js', 'getrun.js', 'store.js', 'analysis.js', 'cal.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png'];
 
