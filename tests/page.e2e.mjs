@@ -313,6 +313,82 @@ const shot = async (page, name) => { if (shots) await page.screenshot({ path: pa
   await ctx.close();
 }
 
+// ---- 10. calibration: two positions and a distance for the fork, saved on the logger; then lent to a run recorded before it ----
+{
+  const { page, ctx } = await open({ pot: { fork: 1262, shock: 10798 } });
+  assert.equal(await text(page, '#calState'), 'Connect the logger to calibrate.');
+  await page.click('#btnConnect');
+  await page.waitForSelector('#calBody:not([hidden])');
+  assert.equal(await text(page, '#calForkNow'), 'FORK: not calibrated'); assert.equal(await text(page, '#calShockNow'), 'SHOCK: not calibrated');
+  const saves = () => page.evaluate(() => window.__logger.log.saves);
+  await page.click('#btnCalSave');
+  await page.waitForFunction(() => /Nothing to save/.test(document.getElementById('calNote').textContent));
+  await page.click('#btnForkZ');
+  await page.waitForFunction(() => document.getElementById('calForkZ').textContent === '1,262');
+  // the pot was not moved: the second position reads the same, and the app refuses to build a calibration on it
+  await page.click('#btnForkF');
+  await page.waitForFunction(() => /almost the same at both positions/.test(document.getElementById('calNote').textContent));
+  await page.fill('#inForkMm', '160');
+  await page.click('#btnCalSave');
+  await page.waitForFunction(() => /^Fork: .*almost the same.* Nothing was saved\.$/.test(document.getElementById('calNote').textContent));
+  assert.equal(await saves(), 0);
+  // now it is moved to the other end
+  await page.evaluate(() => window.__logger.setPot('fork', 64203));
+  await page.click('#btnForkF');
+  await page.waitForFunction(() => document.getElementById('calForkF').textContent === '64,203');
+  assert.match(await text(page, '#calNote'), /moved 96 % of its range/);
+  await page.fill('#inForkMm', '');
+  await page.click('#btnCalSave');
+  await page.waitForFunction(() => /^Fork: Enter the distance.* Nothing was saved\.$/.test(document.getElementById('calNote').textContent));
+  assert.equal(await saves(), 0);
+  await page.fill('#inForkMm', '160');
+  await page.click('summary'); await page.fill('#in_wheel_f_circ_mm', '2325');
+  await shot(page, '8-calibrate');
+  await page.click('#btnCalSave');
+  await page.waitForFunction(() => /Saved on the logger/.test(document.getElementById('calNote').textContent));
+  assert.equal(await text(page, '#calForkNow'), 'FORK: 160 mm between codes 1,262 and 64,203'); assert.equal(await text(page, '#calShockNow'), 'SHOCK: not calibrated');
+  const kept = await page.evaluate(() => window.__logger.cal().saved);
+  assert.deepEqual([kept.fork_zero_code, kept.fork_full_code, kept.fork_stroke_mm, kept.shock_full_code, kept.wheel_f_circ_mm], [1262, 64203, '160.000', 65536, 2325]);
+  assert.equal(await saves(), 1); assert.equal(await text(page, '#calForkZ'), 'not set'); assert.equal(await page.inputValue('#inForkMm'), '');
+  assert.match(await text(page, '#log'), /--- calibration saved: fork 160 mm between codes 1,262 and 64,203; shock not calibrated ---/);
+  // no calibrating in the middle of a run
+  await page.click('#btnStart');
+  await page.waitForFunction(() => document.getElementById('calState').textContent === 'Stop the run to calibrate.');
+  assert.equal(await page.isDisabled('#btnForkZ'), true); assert.equal(await page.isDisabled('#btnCalSave'), true);
+  await page.click('#btnStop');
+  await page.waitForFunction(() => document.getElementById('calState').textContent === 'On the logger now:');
+
+  // a run recorded before this (the fixture is uncalibrated) can borrow it: the fork turns into millimetres, the shock stays as it was
+  await page.locator('#runList button[aria-label="Download run 2"]').click();
+  await page.waitForSelector('#runCard:not([hidden])', { timeout: 30000 });
+  assert.match(await text(page, '#calOfferText'), /recorded before the fork was calibrated[\s\S]*only right if the pot has not been moved/);
+  assert.match(await text(page, '#rvWarn'), /^Not calibrated/);
+  await page.click('#btnCalApply');
+  await page.waitForFunction(() => /Shown with the logger's current calibration/.test(document.getElementById('rvWarn').textContent));
+  assert.match(await text(page, '#rvWarn'), /The shock is not calibrated/);
+  assert.equal(await text(page, '#pTraces .rvUnit'), '% of travel (fork), pot range (shock)');
+  const box = await page.locator('#trace').boundingBox();
+  await page.touchscreen.tap(box.x + box.width * 0.5, box.y + box.height * 0.5);
+  assert.match(await text(page, '#readout'), /FORK [\d.]+ mm · SHOCK [\d.]+ %/);
+  await page.click('#tabTravel');
+  assert.match(await text(page, '#tblTravel'), /Deepest\s+160\.0 mm \(100 %\)\s+17\.0 %/);
+  await page.click('#tabSpeed');
+  assert.match(await text(page, '#speedNote'), /shock is not calibrated, so it is left off this chart/);
+  assert.match(await text(page, '#tblSpeed'), /Compression, peak\s+\d+ mm\/s\s+\d+ %\/s/);
+  await shot(page, '9-lent-calibration');
+  const [dl] = await Promise.all([page.waitForEvent('download'), page.click('#btnCsv')]);
+  const row = readFileSync(await dl.path(), 'utf8').split('\n')[1].split(',');
+  assert.ok(Math.abs(+row[1] - (0.04155 * 65536 - 1262) * 160 / (64203 - 1262)) < 0.02, 'the saved CSV is in mm too: ' + row[1]);
+  assert.equal(row[2], '16.278', 'the shock column is untouched');
+  await page.click('#tabTraces'); await page.click('#btnCalApply');
+  await page.waitForFunction(() => /^Not calibrated/.test(document.getElementById('rvWarn').textContent));
+  assert.equal(await text(page, '#btnCalApply'), 'APPLY THE CURRENT CALIBRATION');
+  await page.click('#btnConnect');
+  await page.waitForFunction(() => document.getElementById('calState').textContent === 'Connect the logger to calibrate.');
+  assert.equal(await page.isHidden('#calBody'), true);
+  await ctx.close();
+}
+
 await browser.close(); server.close();
 assert.deepEqual(errors, [], 'no page errors');
 console.log('page test passed');

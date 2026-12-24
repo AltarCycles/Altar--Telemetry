@@ -58,6 +58,13 @@ canvas{display:block;width:100%;height:230px;touch-action:pan-y;border:1px solid
 .key i{display:inline-block;width:14px;height:4px;vertical-align:middle;margin-right:6px}
 #readout{min-height:1.5em;font-weight:700}
 canvas.tall{height:300px;touch-action:none}
+.calend{border-top:1px solid #2A2A2A;padding-top:10px;display:flex;flex-direction:column;gap:8px}
+.calend .nm{font-weight:700;letter-spacing:1px}
+.calrow{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:13px}
+.calrow button{min-width:150px}
+#btnCalSave{flex:0 0 auto}
+input[type=text]{font:inherit;font-size:16px;color:#CCCCCC;background:#0B0B0B;border:1px solid #3A3A3A;border-radius:8px;min-height:44px;width:110px;padding:0 10px;text-align:right}
+summary{min-height:44px;display:flex;align-items:center;color:#999;font-size:13px;cursor:pointer}
 .tabs{display:flex;gap:6px}
 .tabs button{flex:1 1 0;min-height:44px;padding:0 4px;font-size:13px}
 .pane{display:flex;flex-direction:column;gap:10px}
@@ -74,7 +81,7 @@ canvas.tall{height:300px;touch-action:none}
 </head>
 <body>
 <h1>Altar Telemetry</h1>
-<div class="sub">Field app &middot; build <span id="buildNo">5</span></div>
+<div class="sub">Field app &middot; build <span id="buildNo">6</span></div>
 <div class="rule"></div>
 
 <div class="earth" id="envBox"></div>
@@ -122,6 +129,7 @@ canvas.tall{height:300px;touch-action:none}
     <button id="tabSpeed" type="button" role="tab">Speed</button>
     <button id="tabTrack" type="button" role="tab">Track</button>
   </div>
+  <div id="calOffer" hidden><div class="hint" id="calOfferText"></div><button id="btnCalApply" class="small" type="button" style="margin-top:8px;width:100%"></button></div>
   <div class="hint" id="winText"></div>
   <div id="pTraces" class="pane">
     <div class="key"><span><i style="background:#B85C2A"></i>FORK</span><span><i style="background:#CCCCCC"></i>SHOCK</span><span class="hint rvUnit"></span></div>
@@ -144,7 +152,8 @@ canvas.tall{height:300px;touch-action:none}
   <div id="pSpeed" class="pane" hidden>
     <div class="key"><span><i style="background:#B85C2A"></i>FORK</span><span><i style="background:#CCCCCC"></i>SHOCK</span></div>
     <canvas id="cSpeed" role="img" aria-label="Share of time at each shaft speed, fork and shock"></canvas>
-    <div class="hint">Share of time at each shaft speed. Left of 0 is rebound (extending), right is compression. Up: how much of the time.</div>
+    <div class="hint" id="speedHint"></div>
+    <div class="note" id="speedNote" hidden></div>
     <div class="tbl" id="tblSpeed"></div>
   </div>
   <div id="pTrack" class="pane" hidden>
@@ -184,6 +193,39 @@ canvas.tall{height:300px;touch-action:none}
 </div>
 
 <div class="card">
+  <div class="lab">Calibrate</div>
+  <div id="calState">Connect the logger to calibrate.</div>
+  <div class="facts" id="calNowBox" hidden><div id="calForkNow"></div><div id="calShockNow"></div></div>
+  <div id="calBody" class="pane" hidden>
+    <div class="hint">For each end: put it at one position and tap Set, move it to a second position and tap Set, then enter the distance between the two in mm.
+      Fully extended and fully compressed give the best result, but any two positions work if you know the distance. Leave an end untouched to keep what it has.</div>
+    <div class="calend">
+      <div class="nm">FORK</div>
+      <div class="calrow"><button id="btnForkZ" class="small" type="button">Set extended</button><span>code <b id="calForkZ">not set</b></span></div>
+      <div class="calrow"><button id="btnForkF" class="small" type="button">Set compressed</button><span>code <b id="calForkF">not set</b></span></div>
+      <label class="calrow">Distance between them, mm <input id="inForkMm" type="text" inputmode="decimal" autocomplete="off" placeholder="e.g. 160"></label>
+    </div>
+    <div class="calend">
+      <div class="nm">SHOCK</div>
+      <div class="calrow"><button id="btnShockZ" class="small" type="button">Set extended</button><span>code <b id="calShockZ">not set</b></span></div>
+      <div class="calrow"><button id="btnShockF" class="small" type="button">Set compressed</button><span>code <b id="calShockF">not set</b></span></div>
+      <label class="calrow">Distance between them, mm <input id="inShockMm" type="text" inputmode="decimal" autocomplete="off" placeholder="e.g. 55"></label>
+    </div>
+    <details>
+      <summary>Wheel speed sensors (none fitted yet)</summary>
+      <div class="pane" style="margin-top:10px">
+        <label class="calrow">Front tyre circumference, mm <input id="in_wheel_f_circ_mm" type="text" inputmode="numeric" autocomplete="off"></label>
+        <label class="calrow">Front pulses per wheel turn <input id="in_wheel_f_ppr" type="text" inputmode="numeric" autocomplete="off"></label>
+        <label class="calrow">Rear tyre circumference, mm <input id="in_wheel_r_circ_mm" type="text" inputmode="numeric" autocomplete="off"></label>
+        <label class="calrow">Rear pulses per wheel turn <input id="in_wheel_r_ppr" type="text" inputmode="numeric" autocomplete="off"></label>
+      </div>
+    </details>
+    <button id="btnCalSave" type="button" class="stop">Save to the logger</button>
+  </div>
+  <div class="note" id="calNote" role="status" aria-live="polite" hidden></div>
+</div>
+
+<div class="card">
   <div class="barhead"><span class="lab">Raw console</span><span><button id="btnCopy" type="button" style="min-height:40px;flex:none">Copy log</button></span></div>
   <pre id="log" aria-label="Console output"></pre>
 </div>
@@ -202,6 +244,7 @@ canvas.tall{height:300px;touch-action:none}
 <script src="getrun.js"></script>
 <script src="store.js"></script>
 <script src="analysis.js"></script>
+<script src="cal.js"></script>
 <script>
 'use strict';
 // ---------- pure helpers (tested in tests/link.test.mjs) ----------
@@ -348,7 +391,7 @@ function UsbLink() {
 }
 
 // ---------- page ----------
-const BUILD = 5;                // the same number as in sw.js and the page header (tests/link.test.mjs checks all three)
+const BUILD = 6;                // the same number as in sw.js and the page header (tests/link.test.mjs checks all three)
 if (typeof document !== 'undefined') (function () {
   const $ = function (id) { return document.getElementById(id); };
   const logEl = $('log'), stateEl = $('state');
@@ -390,7 +433,7 @@ if (typeof document !== 'undefined') (function () {
 
   // ----- buttons follow three facts: connected, busy (list or download), recording -----
   function refresh() {
-    const on = !!link, free = on && !busy;
+    const on = !!link, free = on && !busy && !calBusy;
     $('btnConnect').textContent = on ? 'Disconnect' : 'Connect logger';
     $('btnConnect').classList.toggle('primary', !on);        // once connected, Start and Stop are the main buttons
     $('btnConnect').disabled = busy === 'download';
@@ -408,6 +451,7 @@ if (typeof document !== 'undefined') (function () {
       $('recTime').textContent = rec.since ? Parse.clock((Date.now() - rec.since) / 1000) : '';
     }
     document.querySelectorAll('#runList button').forEach(function (b) { b.disabled = (!free || rec.on) && b.dataset.act === 'get'; });
+    renderCal();
   }
   function setRec(r) {
     const was = rec.on;
@@ -465,7 +509,7 @@ if (typeof document !== 'undefined') (function () {
     rec = { known: false, on: false, run: null, since: 0 }; startPending = 0;
     setState(err ? 'Connection lost: ' + err.message : 'Disconnected');
     $('dlBox').hidden = true;
-    runs = []; have = {};
+    runs = []; have = {}; calNow = null; calGot = { fork: {}, shock: {} }; calBusy = false;
     renderRuns(); refresh();
     applyUpdate();
   }
@@ -489,7 +533,7 @@ if (typeof document !== 'undefined') (function () {
     // Whatever the logger was doing: the first delete key stops a live printout or a download, the rest empty its line buffer.
     await link.write('\x7F'.repeat(100) + '\r');
     setTimeout(function () { send('status'); }, 300);
-    setTimeout(function () { if (link === l && !busy) listRuns(); }, 1100);
+    setTimeout(async function () { if (link === l && !busy) { await listRuns(); if (link === l) calLoad(); } }, 1100);
   }
 
   // ----- runs on the logger -----
@@ -515,7 +559,7 @@ if (typeof document !== 'undefined') (function () {
     refresh();
   }
   async function listRuns() {
-    if (!link || busy) return;
+    if (!link || busy || calBusy) return;
     if (live) await stopLive();
     busy = 'list'; refresh(); note('runNote', '');
     try { runs = await GetRun.list(io); }
@@ -524,7 +568,7 @@ if (typeof document !== 'undefined') (function () {
     renderRuns(); refresh();
   }
   async function getRun(r) {
-    if (!link || busy) return;
+    if (!link || busy || calBusy) return;
     if (rec.on) { note('runNote', 'Stop the run first. The logger does not send files while it is recording.'); return; }
     if (live) await stopLive();
     busy = 'download'; refresh(); note('runNote', '');
@@ -564,21 +608,37 @@ if (typeof document !== 'undefined') (function () {
 
   // ----- one run on screen -----
   // shown.view is the section on screen in Traces (sample indices, i1 exclusive); Travel, Speed and Track describe that same section.
-  function showRun(bytes, name) {
+  // cfg: calibration text to use in place of the file's own (only ever for an end the file has none for)
+  function showRun(bytes, name, cfg) {
     let logd, info, cols, r;
-    try { logd = ATL.decode(bytes); info = ATL.info(logd); cols = ATL.columns(logd, 1); r = Analysis.prepare(cols, info); }
+    try { logd = ATL.decode(bytes, cfg || null); info = ATL.info(logd); cols = ATL.columns(logd, 1); r = Analysis.prepare(cols, info); }
     catch (e) { note('runNote', name + ' did not decode: ' + e.message); log('! decode ' + name + ': ' + e.message); return null; }
-    shown = { bytes: bytes, name: name, log: logd, info: info, cols: cols, r: r, view: { i0: 0, i1: cols.n }, cur: null, stats: null, track: Analysis.track(r) };
+    shown = { bytes: bytes, name: name, cfg: cfg || null, log: logd, info: info, cols: cols, r: r, view: { i0: 0, i1: cols.n }, cur: null, stats: null, track: Analysis.track(r) };
     const n = function (x) { return x.toLocaleString('en-US'); };
     $('runCard').hidden = false;
     $('rvTitle').textContent = name.replace(/\.ATL$/i, '');
     $('rvLen').textContent = info.seconds.toFixed(1) + ' s';
-    document.querySelectorAll('.rvUnit').forEach(function (el) { el.textContent = info.calibrated ? 'mm' : '% of pot range'; });
+    document.querySelectorAll('.rvUnit').forEach(function (el) { el.textContent = r.mixed ? '% of ' + (r.mmFork ? 'travel (fork), pot range (shock)' : 'pot range (fork), travel (shock)') : r.mmFork ? 'mm' : '% of pot range'; });
     const warn = [];
     if (!info.cleanEnd) warn.push('This file has no end record: the recording was cut short (power lost, or the file is incomplete).');
     if (info.crcErrors) warn.push(n(info.crcErrors) + ' damaged block(s) were skipped.');
     if (info.lost) warn.push('The logger lost ' + n(info.lost) + ' sample(s) while recording.');
-    if (!info.calibrated) warn.push('Not calibrated: fork and shock show the percentage of each pot\'s electrical range, not millimetres of travel.');
+    if (!r.mmFork && !r.mmShock) warn.push('Not calibrated: fork and shock show the percentage of each pot\'s electrical range, not millimetres of travel.');
+    else if (r.mixed) warn.push('The ' + (r.mmFork ? 'shock' : 'fork') + ' is not calibrated: its numbers are the percentage of its pot\'s electrical range, not millimetres.');
+    if (cfg) warn.push('Shown with the logger\'s current calibration, not the one this run was recorded with.');
+    // a run recorded before the logger was calibrated can borrow the calibration the logger has now
+    const st = calStored(), raw = cfg ? ATL.info(ATL.decode(bytes)) : info, lend = [];
+    if (st) ['fork', 'shock'].forEach(function (end) { if (!raw[end === 'fork' ? 'calFork' : 'calShock'] && !Cal.isDefault(st.values, end)) lend.push(end); });
+    $('calOffer').hidden = !lend.length;
+    if (lend.length) {
+      $('calOfferText').textContent = cfg ? '' : 'This run was recorded before the ' + lend.join(' and ') + ' ' + (lend.length > 1 ? 'were' : 'was') + ' calibrated. The logger\'s current calibration can be applied to it. That is only right if the pot has not been moved or refitted since this run.';
+      $('btnCalApply').textContent = cfg ? 'Show as recorded' : 'Apply the current calibration';
+      $('btnCalApply').onclick = function () {
+        if (cfg) { showRun(bytes, name); return; }
+        const keep = {}; Object.keys(st.values).forEach(function (k) { if (lend.some(function (e) { return k.indexOf(e + '_') === 0; })) keep[k] = st.values[k]; });
+        showRun(bytes, name, Cal.textOf(keep));
+      };
+    }
     note('rvWarn', warn.join(' '));
     const facts = [
       info.startUtc ? 'Started ' + info.startUtc + ' UTC (GPS clock)' : 'Start time unknown (no GPS time when the run began)',
@@ -592,6 +652,89 @@ if (typeof document !== 'undefined') (function () {
     $('runCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
     return info;
   }
+
+  // ----- calibration -----
+  // calNow = what the logger holds (from 'cal show'); calGot = positions captured in this visit, per end.
+  let calNow = null, calGot = { fork: {}, shock: {} }, calBusy = false;
+  function calStored() { try { return JSON.parse(localStorage.getItem('altar.cal') || 'null'); } catch (e) { return null; } }
+  function calRemember(c) { try { localStorage.setItem('altar.cal', JSON.stringify({ values: c.values, at: Date.now() })); } catch (e) {} }
+  function calEndText(v, end) {
+    if (Cal.isDefault(v, end)) return 'not calibrated';
+    return (+v[end + '_stroke_mm']).toFixed(1).replace(/\.0$/, '') + ' mm between codes ' + (+v[end + '_zero_code']).toLocaleString('en-US') + ' and ' + (+v[end + '_full_code']).toLocaleString('en-US');
+  }
+  function renderCal() {
+    const on = !!link, free = on && !busy && !calBusy && !rec.on;
+    $('calBody').hidden = !on || !calNow;
+    $('calState').textContent = !on ? 'Connect the logger to calibrate.' : rec.on ? 'Stop the run to calibrate.' : !calNow ? 'Reading the logger\'s calibration…' : 'On the logger now:';
+    if (calNow) {
+      $('calForkNow').textContent = 'FORK: ' + calEndText(calNow.values, 'fork');
+      $('calShockNow').textContent = 'SHOCK: ' + calEndText(calNow.values, 'shock');
+    }
+    $('calNowBox').hidden = !on || !calNow;
+    ['fork', 'shock'].forEach(function (end) {
+      const E = end === 'fork' ? 'Fork' : 'Shock', g = calGot[end];
+      $('cal' + E + 'Z').textContent = g.zero === undefined ? 'not set' : g.zero.toLocaleString('en-US');
+      $('cal' + E + 'F').textContent = g.full === undefined ? 'not set' : g.full.toLocaleString('en-US');
+      $('btn' + E + 'Z').disabled = !free; $('btn' + E + 'F').disabled = !free;
+    });
+    $('btnCalSave').disabled = !free;
+  }
+  async function calLoad() {
+    if (!link || busy || calBusy) return;
+    calBusy = true; refresh();
+    try { calNow = await Cal.show(io); calRemember(calNow); ['wheel_f_circ_mm', 'wheel_f_ppr', 'wheel_r_circ_mm', 'wheel_r_ppr'].forEach(function (k) { if (calNow.values[k] !== undefined) $('in_' + k).value = calNow.values[k]; }); note('calNote', ''); }
+    catch (e) { calNow = null; note('calNote', e.message); log('! cal show: ' + e.message); }
+    finally { tap = null; calBusy = false; refresh(); }
+  }
+  async function calCapture(end, which) {
+    if (!link || busy || calBusy || rec.on) return;
+    if (live) await stopLive();
+    calBusy = true; refresh(); note('calNote', 'Reading the ' + end + '… hold it still.');
+    try {
+      calGot[end][which] = await Cal.capture(io, end, which);
+      const g = calGot[end];
+      if (g.zero !== undefined && g.full !== undefined) { const c = Cal.check(g.zero, g.full, 1); note('calNote', c.spanPct < Cal.MIN_SPAN / Cal.FULL * 100 ? c.problem : 'The ' + end + ' pot moved ' + c.spanPct.toFixed(0) + ' % of its range between the two positions.' + (c.reversed ? ' It reads lower when compressed: that is fine, the calibration handles it.' : '')); }
+      else note('calNote', '');
+    } catch (e) { note('calNote', e.message); log('! cal capture: ' + e.message); }
+    finally { tap = null; calBusy = false; refresh(); }
+  }
+  async function calSave() {
+    if (!link || busy || calBusy || rec.on) return;
+    // work out what changes, and refuse the whole save if any part of it is unusable
+    const todo = [], ends = [];
+    for (const end of ['fork', 'shock']) {
+      const E = end === 'fork' ? 'Fork' : 'Shock', g = calGot[end], typed = $('in' + E + 'Mm').value.trim();
+      if (g.zero === undefined && g.full === undefined && !typed) continue;                      // this end is left as it is
+      const zero = g.zero !== undefined ? g.zero : (calNow && !Cal.isDefault(calNow.values, end) ? +calNow.values[end + '_zero_code'] : NaN);
+      const full = g.full !== undefined ? g.full : (calNow && !Cal.isDefault(calNow.values, end) ? +calNow.values[end + '_full_code'] : NaN);
+      const mm = typed ? Cal.parseMm(typed) : (calNow && !Cal.isDefault(calNow.values, end) ? +calNow.values[end + '_stroke_mm'] : NaN);
+      const c = Cal.check(zero, full, mm);
+      if (!c.ok) { note('calNote', E + ': ' + c.problem + ' Nothing was saved.'); return; }
+      if (typed) todo.push([end + '_stroke_mm', String(mm)]);
+      ends.push(end);
+    }
+    for (const k of ['wheel_f_circ_mm', 'wheel_f_ppr', 'wheel_r_circ_mm', 'wheel_r_ppr']) {
+      const v = $('in_' + k).value.trim();
+      if (v && calNow && v !== calNow.values[k]) { if (!/^\d+$/.test(v)) { note('calNote', 'Wheel settings must be whole numbers. Nothing was saved.'); return; } todo.push([k, v]); }
+    }
+    if (!ends.length && !todo.length) { note('calNote', 'Nothing to save: set two positions and a distance for the fork or the shock first.'); return; }
+    if (live) await stopLive();
+    calBusy = true; refresh(); note('calNote', 'Saving…');
+    try {
+      for (const kv of todo) await Cal.set(io, kv[0], kv[1]);
+      await Cal.save(io);
+      calNow = await Cal.show(io); calRemember(calNow);
+      calGot = { fork: {}, shock: {} }; $('inForkMm').value = ''; $('inShockMm').value = '';
+      note('calNote', 'Saved on the logger. Runs recorded from now on use it.');
+      log('--- calibration saved: fork ' + calEndText(calNow.values, 'fork') + '; shock ' + calEndText(calNow.values, 'shock') + ' ---');
+    } catch (e) { note('calNote', e.message + ' The logger may hold part of the change until it is switched off: check the values above.'); log('! cal save: ' + e.message); try { calNow = await Cal.show(io); } catch (x) {} }
+    finally { tap = null; calBusy = false; refresh(); }
+  }
+  [['Fork', 'fork'], ['Shock', 'shock']].forEach(function (p) {
+    $('btn' + p[0] + 'Z').addEventListener('click', function () { calCapture(p[1], 'zero'); });
+    $('btn' + p[0] + 'F').addEventListener('click', function () { calCapture(p[1], 'full'); });
+  });
+  $('btnCalSave').addEventListener('click', calSave);
 
   // ----- runs kept on this phone -----
   function when(m) {
@@ -734,9 +877,11 @@ if (typeof document !== 'undefined') (function () {
     const k = canvas('trace'); if (!k) return;
     const g = k.g, W = k.W, H = k.H, c = shown.cols, v = shown.view, pw = W - GEO.padL - GEO.padR, ph = H - GEO.padT - GEO.padB;
     // the scale stays the whole run's, so zooming in time does not make the trace jump up and down
+    // one end in mm and the other not: both are drawn as a percentage of their own full range, so they share the axis honestly
+    const R = shown.r, kf = R.mixed ? 100 / R.fullFork : 1, ks = R.mixed ? 100 / R.fullShock : 1;
     const fr = seriesRange(c.fork, 0, c.n), sr = seriesRange(c.shock, 0, c.n);
-    const cal = shown.info.cal, full = shown.info.calibrated ? Math.max(cal.fork_stroke_um, cal.shock_stroke_um) / 1000 : 100;
-    const top = Math.max(full, fr ? fr.hi : 0, sr ? sr.hi : 0), bot = Math.min(0, fr ? fr.lo : 0, sr ? sr.lo : 0);
+    const full = R.mixed ? 100 : Math.max(R.fullFork, R.fullShock);
+    const top = Math.max(full, fr ? fr.hi * kf : 0, sr ? sr.hi * ks : 0), bot = Math.min(0, fr ? fr.lo * kf : 0, sr ? sr.lo * ks : 0);
     const y = function (val) { return GEO.padT + ph - (val - bot) / (top - bot || 1) * ph; };
     g.fillStyle = '#999'; g.strokeStyle = '#2A2A2A'; g.lineWidth = 1;
     for (let q = 0; q <= 4; q++) {
@@ -747,8 +892,9 @@ if (typeof document !== 'undefined') (function () {
     g.textBaseline = 'top'; g.textAlign = 'left'; g.fillText(c.t[v.i0].toFixed(v.i1 - v.i0 < 5000 ? 2 : 1) + ' s', GEO.padL, GEO.padT + ph + 5);
     g.textAlign = 'right'; g.fillText(c.t[v.i1 - 1].toFixed(v.i1 - v.i0 < 5000 ? 2 : 1) + ' s', GEO.padL + pw, GEO.padT + ph + 5);
     const cols = Math.max(1, Math.floor(pw));
-    [[c.shock, '#CCCCCC'], [c.fork, '#B85C2A']].forEach(function (sset) {
+    [[c.shock, '#CCCCCC', ks], [c.fork, '#B85C2A', kf]].forEach(function (sset) {
       const e = envelope(sset[0], v.i0, v.i1, cols);
+      if (sset[2] !== 1) for (let x = 0; x < cols; x++) { e.lo[x] *= sset[2]; e.hi[x] *= sset[2]; }
       g.strokeStyle = sset[1]; g.lineWidth = 1.5; g.lineJoin = 'round'; g.beginPath();
       let pen = false;
       for (let x = 0; x < cols; x++) {
@@ -765,15 +911,16 @@ if (typeof document !== 'undefined') (function () {
       g.strokeStyle = '#777'; g.lineWidth = 1; g.beginPath(); g.moveTo(xx, GEO.padT); g.lineTo(xx, GEO.padT + ph); g.stroke();
     }
     if (i !== null) {
-      const u = shown.info.calibrated ? ' mm' : ' %', val = function (arr) { return arr[i] === arr[i] ? arr[i].toFixed(1) + u : '-'; };
+      const val = function (arr, u) { return arr[i] === arr[i] ? arr[i].toFixed(1) + ' ' + u : '-'; };
       $('readout').className = '';
-      $('readout').textContent = c.t[i].toFixed(3) + ' s · FORK ' + val(c.fork) + ' · SHOCK ' + val(c.shock) + (c.speed[i] === c.speed[i] ? ' · ' + c.speed[i].toFixed(1) + ' mph' : '');
+      $('readout').textContent = c.t[i].toFixed(3) + ' s · FORK ' + val(c.fork, shown.r.unitFork) + ' · SHOCK ' + val(c.shock, shown.r.unitShock) + (c.speed[i] === c.speed[i] ? ' · ' + c.speed[i].toFixed(1) + ' mph' : '');
     }
   }
   // Two series of percentages as side-by-side bars per bin. ticks: [[fraction across, label], ...]
   function drawBars(id, fork, shock, ticks, centre) {
     const k = canvas(id); if (!k) return;
     const g = k.g, W = k.W, H = k.H, pw = W - GEO.padL - GEO.padR, ph = H - GEO.padT - GEO.padB;
+    if (!fork && !shock) return;
     const nb = (fork || shock).length;
     let mx = 0; [fork, shock].forEach(function (s) { if (s) s.forEach(function (p) { if (p > mx) mx = p; }); });
     const top = mx <= 10 ? 10 : mx <= 25 ? 25 : mx <= 50 ? 50 : 100;
@@ -797,18 +944,20 @@ if (typeof document !== 'undefined') (function () {
     });
   }
   function drawTravel(st) {
-    const f = st && st.fork, s = st && st.shock, mm = shown.r.mm;
+    const f = st && st.fork, s = st && st.shock, R = shown.r;
     drawBars('cTravel', f && f.travel, s && s.travel, [[0, '0'], [0.25, '25'], [0.5, '50'], [0.75, '75'], [1, '100 %']], false);
-    const pos = function (e, key) { return !e ? '-' : mm ? e[key].toFixed(1) + ' mm (' + e[key + 'Pct'].toFixed(0) + ' %)' : e[key].toFixed(1) + ' %'; };
-    table('tblTravel', ['', 'FORK', 'SHOCK'], [['Deepest', pos(f, 'max'), pos(s, 'max')], ['Average', pos(f, 'mean'), pos(s, 'mean')]]);
+    const pos = function (e, key, mm) { return !e ? '-' : mm ? e[key].toFixed(1) + ' mm (' + e[key + 'Pct'].toFixed(0) + ' %)' : e[key].toFixed(1) + ' %'; };
+    table('tblTravel', ['', 'FORK', 'SHOCK'], [['Deepest', pos(f, 'max', R.mmFork), pos(s, 'max', R.mmShock)], ['Average', pos(f, 'mean', R.mmFork), pos(s, 'mean', R.mmShock)]]);
   }
   function drawSpeed(st) {
-    const f = st && st.fork, s = st && st.shock, r = shown.r, u = r.mm ? ' mm/s' : ' %/s', L = r.velLimit;
+    const f = st && st.fork, s = st && st.shock, r = shown.r, L = r.velLimit;
     drawBars('cSpeed', f && f.speed, s && s.speed, [[0, '-' + L], [0.25, '-' + L / 2], [0.5, '0'], [0.75, '+' + L / 2], [1, '+' + L]], true);
-    const sp = function (e, key) { return e ? e[key].toFixed(0) + u : '-'; };
+    $('speedHint').textContent = 'Share of time at each shaft speed, in ' + r.velUnit + '. Left of 0 is rebound (extending), right is compression. Up: how much of the time.';
+    note('speedNote', r.mixed ? 'The ' + (r.mmFork ? 'shock' : 'fork') + ' is not calibrated, so it is left off this chart (the chart is in mm/s). Its numbers below are in % of pot range per second.' : '');
+    const sp = function (e, key, mm) { return e ? e[key].toFixed(0) + (mm ? ' mm/s' : ' %/s') : '-'; };
     table('tblSpeed', ['', 'FORK', 'SHOCK'], [
-      ['Compression, fast (95th percentile)', sp(f, 'compP95'), sp(s, 'compP95')], ['Compression, peak', sp(f, 'compMax'), sp(s, 'compMax')],
-      ['Rebound, fast (95th percentile)', sp(f, 'rebP95'), sp(s, 'rebP95')], ['Rebound, peak', sp(f, 'rebMax'), sp(s, 'rebMax')]]);
+      ['Compression, fast (95th percentile)', sp(f, 'compP95', r.mmFork), sp(s, 'compP95', r.mmShock)], ['Compression, peak', sp(f, 'compMax', r.mmFork), sp(s, 'compMax', r.mmShock)],
+      ['Rebound, fast (95th percentile)', sp(f, 'rebP95', r.mmFork), sp(s, 'rebP95', r.mmShock)], ['Rebound, peak', sp(f, 'rebMax', r.mmFork), sp(s, 'rebMax', r.mmShock)]]);
   }
   let trackGeo = null;
   function drawTrack(st) {
@@ -935,7 +1084,7 @@ if (typeof document !== 'undefined') (function () {
     if (live) { await stopLive(); return; }
     live = true; $('btnLive').classList.add('on'); $('btnLive').setAttribute('aria-pressed', 'true');
     await send('live 240');                                  // two minutes; re-armed below when it runs out or another command stopped it
-    liveTimer = setInterval(function () { if (live && !busy && Date.now() - lastCodes > 2500) send('live 240'); }, 1500);
+    liveTimer = setInterval(function () { if (live && !busy && !calBusy && Date.now() - lastCodes > 2500) send('live 240'); }, 1500);
   });
   $('btnCopy').addEventListener('click', async function () {
     const text = navigator.userAgent + '\n' + $('envBox').textContent + '\n' + stateEl.textContent + '\n' + lines.join('\n');

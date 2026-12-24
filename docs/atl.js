@@ -415,6 +415,8 @@ function info(log) {
     startUtc: (h.start_valid & 3) === 3 ? pad(h.start_year, 4) + '-' + pad(h.start_month, 2) + '-' + pad(h.start_day, 2) + ' ' + pad(h.start_hour, 2) + ':' + pad(h.start_min, 2) + ':' + pad(h.start_sec, 2) : null,
     fastHz: h.fast_hz, seconds: last / (h.fast_hz || 1000), frames: st.frames, crcErrors: st.crc_errors, skippedBytes: st.skipped_bytes, truncatedTail: st.truncated_tail,
     fastSamples: st.fast_samples, cleanEnd: !!st.end, lost: st.end ? st.end.fast_lost : null, overruns: st.end ? st.end.overrun_events : null,
+    // an end is calibrated once its two codes are no longer the logger's defaults (0 and full scale)
+    calFork: !(h.cal.fork_zero === 0 && h.cal.fork_full === 65536), calShock: !(h.cal.shock_zero === 0 && h.cal.shock_full === 65536),
     calibrated: !(h.cal.fork_zero === 0 && h.cal.fork_full === 65536 && h.cal.shock_zero === 0 && h.cal.shock_full === 65536),
     cal: h.cal, markers: st.events.filter(function (e) { return e[1] === 3; }).length,
     events: st.events.filter(function (e) { return e[1] !== 3; }).map(function (e) { return { t: e[0] / 1e6, name: EV_NAMES[e[1]] || String(e[1]), arg: e[2] }; })

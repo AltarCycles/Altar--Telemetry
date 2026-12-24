@@ -71,19 +71,22 @@ function filled(arr, n) {
 }
 
 /* Everything the views need for one run. cols = ATL.columns(log, 1); info = ATL.info(log).
- * full = what 100 % means for each end: the stroke in mm from the logger's calibration, or 100 (percent of pot range) without one. */
+ * Each end is in mm when it was calibrated and in percent of its pot's range when not; one can be calibrated without the other.
+ * full = what 100 % means for that end: its stroke in mm, or 100. Shaft speed is in mm/s or %/s to match. The speed chart has one
+ * axis, so when only one end is in mm the other is left off that chart (its numbers are still given, in %/s). */
 function prepare(cols, info) {
   const n = cols.n, hz = info.fastHz || 1000, cal = info.cal || {};
-  const mm = !!info.calibrated;
+  const mmFork = info.calFork === undefined ? !!info.calibrated : !!info.calFork, mmShock = info.calShock === undefined ? !!info.calibrated : !!info.calShock;
+  const anyMm = mmFork || mmShock;
   const fork = filled(cols.fork, n), shock = filled(cols.shock, n);
   const anySpeed = (function () { for (let i = 0; i < n; i++) if (cols.speed[i] === cols.speed[i]) return true; return false; })();
   return {
-    n: n, hz: hz, mm: mm, unit: mm ? 'mm' : '%', t: cols.t,
+    n: n, hz: hz, mmFork: mmFork, mmShock: mmShock, mixed: mmFork !== mmShock, unitFork: mmFork ? 'mm' : '%', unitShock: mmShock ? 'mm' : '%', t: cols.t,
     fork: fork, shock: shock,
-    fullFork: mm ? cal.fork_stroke_um / 1000 : 100, fullShock: mm ? cal.shock_stroke_um / 1000 : 100,
+    fullFork: mmFork ? cal.fork_stroke_um / 1000 : 100, fullShock: mmShock ? cal.shock_stroke_um / 1000 : 100,
     velFork: fork ? savgolDerivative(fork, hz) : null, velShock: shock ? savgolDerivative(shock, hz) : null,
     // without a calibration, speed is in % of pot range per second: half the mm scale keeps the bins useful for a 200 mm pot
-    velLimit: mm ? P.velLimitMmS : P.velLimitMmS / 2, velBin: mm ? P.velBinMmS : P.velBinMmS / 2,
+    velLimit: anyMm ? P.velLimitMmS : P.velLimitMmS / 2, velBin: anyMm ? P.velBinMmS : P.velBinMmS / 2, velUnit: anyMm ? 'mm/s' : '%/s',
     speed: anySpeed ? cols.speed : null, lat: anySpeed ? cols.lat : null, lon: anySpeed ? cols.lon : null,
     dist: anySpeed ? cumDistance(cols.t, cols.speed, n) : null
   };
@@ -94,7 +97,7 @@ function windowStats(r, i0, i1) {
   i0 = Math.max(0, i0 | 0); i1 = Math.min(r.n, i1 | 0);
   const cnt = i1 - i0;
   if (cnt < 2) return null;
-  function end(pos, vel, full) {
+  function end(pos, vel, full, onAxis) {
     if (!pos) return null;
     let max = -Infinity, min = Infinity, sum = 0;
     for (let i = i0; i < i1; i++) { const v = pos[i]; if (v > max) max = v; if (v < min) min = v; sum += v; }
@@ -106,11 +109,11 @@ function windowStats(r, i0, i1) {
       max: max, min: min, mean: sum / cnt, maxPct: max / full * 100, meanPct: sum / cnt / full * 100,
       compP95: a ? percentile(pos95.subarray(0, a), 95) : 0, rebP95: b ? percentile(neg95.subarray(0, b), 95) : 0, compMax: vmaxC, rebMax: vmaxR,
       travel: histogram(pos, 0, full, P.travelBins, i0, i1),
-      speed: histogram(vel, -r.velLimit, r.velLimit, nb, i0, i1)
+      speed: onAxis ? histogram(vel, -r.velLimit, r.velLimit, nb, i0, i1) : null
     };
   }
   const out = { n: cnt, i0: i0, i1: i1, t0: r.t[i0], t1: r.t[i1 - 1], duration: r.t[i1 - 1] - r.t[i0],
-    fork: end(r.fork, r.velFork, r.fullFork), shock: end(r.shock, r.velShock, r.fullShock), gps: null };
+    fork: end(r.fork, r.velFork, r.fullFork, r.mmFork || !r.mmShock), shock: end(r.shock, r.velShock, r.fullShock, r.mmShock || !r.mmFork), gps: null };
   if (r.speed) {
     let vmax = -Infinity, sum = 0, k = 0;
     for (let i = i0; i < i1; i++) { const v = r.speed[i]; if (v === v) { if (v > vmax) vmax = v; sum += v; k++; } }

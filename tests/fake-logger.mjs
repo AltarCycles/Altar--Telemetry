@@ -6,7 +6,33 @@
 export function fakeLogger(files, opts = {}) {
   let handler = null, line = '', live = 0, liveTimer = null, dl = null, seed = opts.seed || 1, emitted = 0, pendingCut = '';
   let recording = !!opts.recordingAtStart, runNo = Math.max(0, ...Object.keys(files).map(Number));
-  const log = { requests: [], aborts: 0, commands: [] };
+  const log = { requests: [], aborts: 0, commands: [], saves: 0 };
+  // calibration: the working copy (what the next run uses) and the copy on the card; pot codes come from opts.pot = { fork, shock }
+  const cal = { fork_zero_code: 0, fork_full_code: 65536, fork_stroke_mm: '100.000', shock_zero_code: 0, shock_full_code: 65536, shock_stroke_mm: '100.000',
+    wheel_f_circ_mm: 2290, wheel_f_ppr: 1, wheel_r_circ_mm: 2290, wheel_r_ppr: 1, brake_xtalk_ppm: 0, brake_xtalk_enable: 0, gps_port: 'ddc' };
+  let saved = Object.assign({}, cal);
+  const pot = opts.pot || { fork: 1490, shock: 10798 };
+  function calCmd(a) {
+    if (a.length < 2 || a[1] === 'show') {
+      for (const k of Object.keys(cal)) emit('  ' + k + '=' + cal[k]);
+      emit("  (pot codes are raw ADC codes 0..65535 of the wiper; not saved until 'cal save')");
+    } else if (a[1] === 'set' && a.length === 4) {
+      const k = a[2], v = a[3];
+      if (!(k in cal)) { emit('unknown key'); return; }
+      if (/_stroke_mm$/.test(k)) { if (!/^\d+(\.\d+)?$/.test(v)) emit('bad number'); else if (!(+v > 0 && +v <= 1000)) emit('out of range'); else { cal[k] = (+v).toFixed(3); emit('ok'); } return; }
+      if (!/^\d+$/.test(v)) { emit('bad number'); return; }
+      const lim = /_circ_mm$/.test(k) ? [500, 4000] : /_ppr$/.test(k) ? [1, 64] : [0, 16 * 65536];
+      if (+v < lim[0] || +v > lim[1]) emit('out of range'); else { cal[k] = +v; emit('ok'); }
+    } else if (a[1] === 'capture' && a.length === 4) {
+      if (!(a[2] === 'fork' || a[2] === 'shock') || !(a[3] === 'zero' || a[3] === 'full')) { emit('usage: cal capture fork|shock zero|full'); return; }
+      if (opts.samplerOff) { emit('sampler not running'); return; }
+      const q = pot[a[2]]; cal[a[2] + '_' + a[3] + '_code'] = q;
+      emit(a[2] + ' ' + a[3] + ' = ' + q + " (average of 100 readings; 'cal save' to keep)");
+    } else if (a[1] === 'save') {
+      if (opts.noCard) emit('save failed (no card?)'); else { saved = Object.assign({}, cal); log.saves++; emit('saved ATL.CFG'); }
+    } else if (a[1] === 'reset') { emit('defaults restored (not saved)'); }
+    else emit('cal show | set <key> <value> | capture fork|shock zero|full | save | load | reset');
+  }
   const rnd = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; };
   const crc16 = (u8) => { let c = 0xFFFF; for (const b of u8) { c ^= b << 8; for (let k = 0; k < 8; k++) c = (c & 0x8000) ? ((c << 1) ^ 0x1021) & 0xFFFF : (c << 1) & 0xFFFF; } return c; };
   const b64 = (u8) => { let s = ''; for (let i = 0; i < u8.length; i++) s += String.fromCharCode(u8[i]); return btoa(s); };
@@ -34,8 +60,8 @@ export function fakeLogger(files, opts = {}) {
     setTimeout(tick, opts.chunkMs || 0);
   }
   function liveBlock() {
-    const fork = 1490 + Math.round(30000 * (0.5 + 0.5 * Math.sin(Date.now() / 700)));
-    emit('codes CH0 fork ' + fork + ' CH1 shock 10798 CH2 brF 266 CH3 brR 135 | CH4 11406 CH5 11377 CH6 11325 CH7 11345');
+    const fork = opts.pot ? pot.fork : 1490 + Math.round(30000 * (0.5 + 0.5 * Math.sin(Date.now() / 700)));
+    emit('codes CH0 fork ' + fork + ' CH1 shock ' + pot.shock + ' CH2 brF 266 CH3 brR 135 | CH4 11406 CH5 11377 CH6 11325 CH7 11345');
     emit('  pin mV: CH0 75 CH1 543 CH2 13 CH3 6 | CH4 574 CH5 572 CH6 570 CH7 571');
     emit('  fork 2.274 mm shock 16.477 mm | brake F 0.0039 R 0.0021');
     if (--live <= 0) { clearInterval(liveTimer); liveTimer = null; }
@@ -62,7 +88,8 @@ export function fakeLogger(files, opts = {}) {
     } else if (a[0] === 'live') {
       live = Math.min(600, +(a[1] || 1)); emit('(' + live + ' line(s) at 2 Hz; press any key to stop)');
       liveBlock(); if (live > 0) liveTimer = setInterval(liveBlock, 500);
-    } else if (a[0] === 'status') {          // the lines the prototype printed on 23 Dec 2026
+    } else if (a[0] === 'cal') { if (opts.noCal) emit("unknown command 'cal' (try help)"); else calCmd(a); }
+    else if (a[0] === 'status') {          // the lines the prototype printed on 23 Dec 2026
       emit('ATL-1 firmware 0.3.1, log format v3, built Dec 20 2026 10:56:08');
       emit('board     : carrier_v2 (id 2), converter ADS8344 16-bit, reference ratiometric (3.3 V rail) 3300 mV');
       emit('state     : ' + (recording ? 'recording' : 'ready'));
@@ -93,6 +120,8 @@ export function fakeLogger(files, opts = {}) {
       }
     },
     lineBuffer() { return line; },
+    cal() { return { working: Object.assign({}, cal), saved: Object.assign({}, saved) }; },
+    setPot(end, code) { pot[end] = code; },
     recording() { return recording; }
   };
 }

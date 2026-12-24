@@ -52,7 +52,7 @@ assert.equal(An.filled(new Float32Array(3).fill(NaN), 3), null);
   const hz = 1000, n = 10000, cols = { n, t: new Float32Array(n), fork: new Float32Array(n), shock: new Float32Array(n).fill(30), speed: new Float32Array(n).fill(NaN), lat: new Float64Array(n).fill(NaN), lon: new Float64Array(n).fill(NaN) };
   for (let i = 0; i < n; i++) { cols.t[i] = i / hz; cols.fork[i] = 70 + 50 * Math.sin(2 * Math.PI * 2 * i / hz); }
   const r = An.prepare(cols, { fastHz: hz, calibrated: true, cal: { fork_stroke_um: 160000, shock_stroke_um: 60000 } });
-  assert.equal(r.unit, 'mm'); assert.equal(r.fullFork, 160); assert.equal(r.velLimit, 2000); assert.equal(r.speed, null); assert.equal(An.track(r), null);
+  assert.equal(r.unitFork, 'mm'); assert.equal(r.unitShock, 'mm'); assert.equal(r.mixed, false); assert.equal(r.fullFork, 160); assert.equal(r.velLimit, 2000); assert.equal(r.speed, null); assert.equal(An.track(r), null);
   const w = An.windowStats(r, 0, n);
   near(w.fork.max, 120, 0.01); near(w.fork.min, 20, 0.01); near(w.fork.mean, 70, 0.05); near(w.fork.maxPct, 75, 0.01);
   const peak = 2 * Math.PI * 2 * 50;                                   // 628 mm/s
@@ -65,13 +65,18 @@ assert.equal(An.filled(new Float32Array(3).fill(NaN), 3), null);
   near(w.shock.travel[10], 100, 1e-6);
   const half = An.windowStats(r, 0, 5000); near(half.duration, 4.999, 1e-3); assert.equal(half.gps, null);
   assert.equal(An.windowStats(r, 10, 11), null);
+  // only the fork calibrated: the fork is in mm, the shock stays percent of pot range and is left off the mm/s speed chart
+  const r1 = An.prepare(cols, { fastHz: hz, calibrated: true, calFork: true, calShock: false, cal: { fork_stroke_um: 160000, shock_stroke_um: 100000 } });
+  assert.equal(r1.mixed, true); assert.equal(r1.unitFork, 'mm'); assert.equal(r1.unitShock, '%'); assert.equal(r1.fullShock, 100); assert.equal(r1.velUnit, 'mm/s');
+  const w1 = An.windowStats(r1, 0, n);
+  assert.equal(w1.shock.speed, null); assert.equal(w1.fork.speed.length, 20); near(w1.shock.meanPct, 30, 1e-6); near(w1.shock.travel[6], 100, 1e-6);
 }
 
 // the fixture run: uncalibrated (percent of pot range), with the made-up GPS loop
 {
   const log = ATL.decode(new Uint8Array(readFileSync(path.join(here, 'fixtures', 'RUN0002-bench.ATL'))));
   const r = An.prepare(ATL.columns(log, 1), ATL.info(log));
-  assert.equal(r.unit, '%'); assert.equal(r.fullFork, 100); assert.equal(r.velLimit, 1000); assert.equal(r.velBin, 100);
+  assert.equal(r.unitFork, '%'); assert.equal(r.mixed, false); assert.equal(r.fullFork, 100); assert.equal(r.velLimit, 1000); assert.equal(r.velBin, 100); assert.equal(r.velUnit, '%/s');
   const w = An.windowStats(r, 0, r.n);
   near(w.fork.max, 97.97, 0.02); near(w.shock.mean, 16.5, 0.3);
   near(w.gps.maxMph, 32.03, 0.01); assert.ok(w.gps.miles > 0.05 && w.gps.miles < 0.12, 'miles ' + w.gps.miles); near(w.gps.fixPct, 94.9, 0.2);

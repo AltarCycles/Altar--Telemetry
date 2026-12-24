@@ -10,7 +10,8 @@ A phone web app for the Altar suspension logger: plug the logger into the phone 
 | 2 | Download a run over the cable and decode it on the phone | Works on the phone (build 3, 23 Dec 2026) |
 | 4 | Install to the home screen, works offline, keeps runs on the phone | Built (build 4). Passes the page test, including no signal and a build update; not yet confirmed on the phone |
 | 3 | Traces with zoom, travel and speed histograms, GPS track | Built (build 5). Maths checked against known signals; the views have only seen a bench recording, never a real ride |
-| - | Compare two runs, setup sheet, calibration from the phone | Not started |
+| 5 | Calibrate the pots from the phone; lend that calibration to older runs | Built (build 6). Passes its tests against a stand-in logger; not yet tried on the logger |
+| - | Bike profile, compare two runs, bottom-out and balance counts, brake pressure scaling | Not started |
 
 ## Layout
 
@@ -19,10 +20,11 @@ A phone web app for the Altar suspension logger: plug the logger into the phone 
   - `atl.js`: the `.ATL` log decoder. A line-for-line port of the firmware repo's `tools/atl_decode.py`.
   - `getrun.js`: the run list and the download over the logger's console.
   - `analysis.js`: shaft speed, histograms, percentiles, distance, track. The same maths as the PC analysis workspace.
+  - `cal.js`: calibration over the logger's `cal` command.
   - `store.js`: runs kept on the phone (IndexedDB), keyed by name, size and CRC-32 of the file.
   - `sw.js`, `manifest.webmanifest`, `icon-*.png`: the offline copy and the home-screen install.
 - `tests/`: plain Node tests, no dependencies. Run all three before every push:
-  `node tests/link.test.mjs && node tests/atl.test.mjs && node tests/getrun.test.mjs && node tests/analysis.test.mjs`
+  `node tests/link.test.mjs && node tests/atl.test.mjs && node tests/getrun.test.mjs && node tests/analysis.test.mjs && node tests/cal.test.mjs`
   - `atl.test.mjs` compares the decoder's CSV with the Python decoder's for the same file (every 50th row in full, the whole file by SHA-256).
   - `getrun.test.mjs` downloads through `fake-logger.mjs`, a stand-in for the logger's console that drops and cuts lines.
   - `page.e2e.mjs` (needs Playwright and Chrome) drives the real page at phone size against a made-up USB device.
@@ -65,6 +67,25 @@ compression and rebound) and **Track** (GPS path, north up, no map tiles) all de
 0.051 s; "fast" is the 95th percentile. Without a calibration, positions are percent of pot range and speeds percent per second, binned to
 +/-1000 in steps of 100 instead of +/-2000 mm/s in steps of 200. Shock numbers are shaft travel, not wheel travel: the app has no bike
 profile and so no leverage ratio. The workspace's draft tuning rules (Suggestions) are not in this app.
+
+## Calibration
+
+The Calibrate card drives the logger's own `cal` command: `cal capture fork|shock zero|full` reads the pot (an average of 100 readings),
+`cal set fork_stroke_mm N` sets the distance, `cal save` writes `ATL.CFG` on the card. Position is linear between the two captured codes,
+so any two positions work when the distance between them is known; a pot that reads lower when compressed is fine. The app refuses to save
+when the two codes are under 1,000 apart (about 1.5 % of the pot's range) or the distance is missing, and it sends nothing for an end left
+untouched. A capture changes the logger's working copy at once; only Save keeps it through a power-off. The logger writes its calibration
+into each run's header when the run starts, so earlier runs stay as recorded.
+
+One end can be calibrated without the other. Then that end is in mm and the other stays in percent of pot range: Traces draws both as a
+percentage of their own full range, the Speed chart (one mm/s axis) leaves the uncalibrated end off, and the tables give each end its own unit.
+
+The app remembers the logger's calibration (browser storage) each time it reads it. A saved run with an uncalibrated end can borrow it
+("Apply the current calibration"): the file is decoded again with those values for that end only, and Save CSV writes what is on screen.
+That is only right if the pot has not been moved or refitted since the run. The stored file itself is never changed.
+
+Wheel circumference and pulses per turn are on the same card. Brake pressure has no scaling yet: the log holds it as a fraction of the
+sensor's supply, and psi needs the sensor's rated range.
 
 ## Releasing a build
 
